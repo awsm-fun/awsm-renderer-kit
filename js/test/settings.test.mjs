@@ -43,13 +43,17 @@ test('backing size matches the fixture', () => {
 
 test('state sequences match the fixture', () => {
   for (const c of fixture.state) {
-    const state = new ResolutionState(POLICY, c.nativeW, c.nativeH, c.dpr, { coarse: !!c.coarse }, c.stored);
+    const storedPixels = c.legacyStored ? Number.NaN : (c.storedPixels ?? c.nativeW * c.nativeH);
+    const state = new ResolutionState(POLICY, c.nativeW, c.nativeH, c.dpr, { coarse: !!c.coarse }, c.stored, storedPixels);
     c.steps.forEach((step, index) => {
       const at = `${c.name} step ${index}`;
       if (step.do === 'expect') {
         close(state.scale, step.scale, `${at} scale`);
         const { width, height } = state.backing();
         assert.deepEqual([width, height], step.size, `${at} size`);
+        if (step.user !== undefined) assert.equal(state.isUser(), step.user, `${at} user`);
+      } else if (step.do === 'useAuto') {
+        assert.equal(state.useAuto(), step.changed, `${at} changed`);
       } else if (step.do === 'resize') {
         state.resized(step.nativeW, step.nativeH, step.dpr);
       } else if (step.do === 'gpuInfo') {

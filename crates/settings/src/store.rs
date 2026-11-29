@@ -12,6 +12,7 @@ use crate::{migrate_legacy_aa, AaMode, ResolutionPolicy, SettingsConfig};
 /// | Key | Value |
 /// |---|---|
 /// | `<prefix>res_scale` | the resolution scale, two decimals (`"0.80"`) |
+/// | `<prefix>res_pixels` | the canvas's native pixels when it was chosen (it holds while the canvas is not much bigger) |
 /// | `<prefix>aa` | the mode id (`"taa"`) |
 /// | `<prefix>stats` | the stats panel shown (`"1"` / `"0"`) |
 /// | `<prefix>stats_open_<group>` | a stats group expanded |
@@ -70,6 +71,25 @@ impl SettingsStore {
         );
     }
 
+    /// The canvas's native pixels when the stored scale was chosen (none for
+    /// a scale stored before 0.1.5).
+    pub fn res_pixels(&self) -> Option<f64> {
+        storage::get(&self.key("res_pixels"))?
+            .parse::<f64>()
+            .ok()
+            .filter(|pixels| pixels.is_finite() && *pixels > 0.0)
+    }
+
+    pub fn set_res_pixels(&self, pixels: f64) {
+        storage::set(&self.key("res_pixels"), &pixels.round().to_string());
+    }
+
+    /// Forgets the stored resolution (the Auto button).
+    pub fn clear_res_scale(&self) {
+        storage::remove(&self.key("res_scale"));
+        storage::remove(&self.key("res_pixels"));
+    }
+
     /// The stored mode id, as stored (check it with
     /// [`SettingsConfig::parse`]).
     pub fn aa_id(&self) -> Option<String> {
@@ -112,10 +132,15 @@ impl SettingsStore {
     }
 
     /// The keys `?reset` clears that are present now: the kit's own
-    /// (`res_scale`, `aa`, `stats`, every `stats_open_*`), the legacy pair
+    /// (`res_scale`, `res_pixels`, `aa`, `stats`, every `stats_open_*`), the legacy pair
     /// and the app's registered keys. Nothing else under the prefix.
     pub fn reset_keys(&self) -> Vec<String> {
-        let mut keys = vec![self.key("res_scale"), self.key("aa"), self.key("stats")];
+        let mut keys = vec![
+            self.key("res_scale"),
+            self.key("res_pixels"),
+            self.key("aa"),
+            self.key("stats"),
+        ];
         let open = self.key("stats_open_");
         keys.extend(
             storage::keys()

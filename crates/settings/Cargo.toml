@@ -48,6 +48,7 @@ features = [
     "GpuSupportedLimits",
     "HtmlCanvasElement",
     "HtmlElement",
+    "HtmlButtonElement",
     "HtmlInputElement",
     "HtmlLabelElement",
     "HtmlOptionElement",

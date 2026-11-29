@@ -1,8 +1,7 @@
 //! The worker side: applying a mode to the renderer, and probing the GPU.
 
+use awsm_renderer::core::adapter::{request_adapter, GpuPowerPreference, DEFAULT_POWER_PREFERENCE};
 use awsm_renderer::AwsmRenderer;
-use wasm_bindgen::JsCast;
-use web_sys::GpuAdapter;
 
 use crate::{AaMode, GpuInfo, SettingsToPage};
 
@@ -126,16 +125,22 @@ pub async fn apply_anti_aliasing(
 /// device (so the page can settle the canvas size and the default mode
 /// before the slow part). If it fails, [`GpuInfo::default`]: hardware, and
 /// the minimum every WebGPU device supports.
+///
+/// It asks the way the renderer does (`awsm_renderer::core::adapter`, the
+/// high-performance GPU by default), so it describes the adapter the
+/// renderer will get. An app that builds its renderer with another
+/// `with_power_preference` should probe with
+/// [`probe_gpu_with_power_preference`].
 pub async fn probe_gpu() -> GpuInfo {
+    probe_gpu_with_power_preference(DEFAULT_POWER_PREFERENCE).await
+}
+
+/// [`probe_gpu`] for an app that asks its renderer for another GPU.
+pub async fn probe_gpu_with_power_preference(power_preference: GpuPowerPreference) -> GpuInfo {
     let Some(gpu) = awsm_renderer::web_global::navigator_gpu() else {
         return GpuInfo::default();
     };
-    let adapter = gpu
-        .request_adapter()
-        .await
-        .ok()
-        .filter(|adapter| !adapter.is_null() && !adapter.is_undefined())
-        .map(|adapter| adapter.unchecked_into::<GpuAdapter>());
+    let adapter = request_adapter(&gpu, power_preference).await.ok().flatten();
     match adapter {
         Some(adapter) => GpuInfo {
             is_fallback: adapter.info().is_fallback_adapter(),

@@ -184,12 +184,25 @@ pub struct ResolutionState {
     /// ([`Self::set_auto_scale`]); while set, they replace the pixel budget
     /// on a resize.
     tuned_pixels: Option<f64>,
+    /// The user's scale (the slider, or stored) and the canvas's native
+    /// pixels when it was chosen (`NaN`: unknown, as for a scale stored
+    /// before 0.1.5). It holds up to [`USER_SCALE_GROWTH`] times that.
+    user_choice: Option<(f64, f64)>,
 }
+
+/// A scale the user chose holds while the canvas has at most this many times
+/// the native pixels it had then: smaller is always cheaper, and a little
+/// larger (a resized window) is close enough. Bigger than that (fullscreen,
+/// another screen) and the choice no longer says what it costs: the default
+/// applies, or the choice if that is lower (never heavier than either), until
+/// the canvas is back near its size.
+pub const USER_SCALE_GROWTH: f64 = 1.25;
 
 impl ResolutionState {
     /// The state for a canvas of `native_w × native_h` device pixels at
-    /// `dpr`, on `device`, with the stored scale if there is one (it is the
-    /// user's and is never overridden).
+    /// `dpr`, on `device`, with the stored scale if there is one (the
+    /// user's: no auto-tuner moves it), taken as chosen at this size. For a
+    /// stored scale, also call [`Self::with_stored_pixels`].
     pub fn new(
         policy: ResolutionPolicy,
         native_w: f64,
@@ -208,12 +221,53 @@ impl ResolutionState {
             scale: 1.0,
             max_texture: policy.max_texture,
             tuned_pixels: None,
+            user_choice: stored
+                .map(|scale| (policy.clamp(scale), native_w.max(1.0) * native_h.max(1.0))),
         };
-        state.scale = match stored {
-            Some(scale) => policy.clamp(scale),
-            None => state.auto_scale(),
-        };
+        if !state.apply_user_choice() {
+            state.scale = state.lighter(state.auto_scale());
+        }
         state
+    }
+
+    /// The native pixels the stored scale was chosen at (`None`: unknown, as
+    /// for a scale stored before 0.1.5, which then holds nowhere and the
+    /// load starts from the default).
+    pub fn with_stored_pixels(mut self, pixels: Option<f64>) -> Self {
+        if let Some((_, chosen_at)) = &mut self.user_choice {
+            *chosen_at = pixels.unwrap_or(f64::NAN);
+        }
+        if !self.apply_user_choice() {
+            self.scale = self.lighter(self.auto_scale());
+        }
+        self
+    }
+
+    /// A default scale, no higher than an outgrown user choice.
+    fn lighter(&self, scale: f64) -> f64 {
+        match self.user_choice {
+            Some((user, _)) => scale.min(user),
+            None => scale,
+        }
+    }
+
+    /// The canvas's size in device pixels, before the scale.
+    pub fn native_pixels(&self) -> f64 {
+        self.native_w * self.native_h
+    }
+
+    /// Whether the user's choice holds at the current size: sets `user`
+    /// and, if it holds, the scale. Returns whether it holds.
+    fn apply_user_choice(&mut self) -> bool {
+        let native = self.native_pixels();
+        self.user = false;
+        if let Some((scale, chosen_at)) = self.user_choice {
+            if native <= chosen_at * USER_SCALE_GROWTH {
+                self.scale = scale;
+                self.user = true;
+            }
+        }
+        self.user
     }
 
     /// The current scale.
@@ -229,6 +283,12 @@ impl ResolutionState {
     /// Whether the scale is the user's choice.
     pub fn is_user(&self) -> bool {
         self.user
+    }
+
+    /// Whether the user has a choice at all, holding or outgrown (an
+    /// outgrown one still caps the scale).
+    pub fn has_user_choice(&self) -> bool {
+        self.user_choice.is_some()
     }
 
     /// `devicePixelRatio` (at least 1) as of the last resize.
@@ -261,7 +321,8 @@ impl ResolutionState {
 
     /// The canvas's layout size or the pixel ratio changed. The default
     /// depends on the size (the pixel budget), so it is worked out again; a
-    /// scale the user chose stays.
+    /// scale the user chose holds unless the canvas grew well past the size
+    /// it was chosen at ([`USER_SCALE_GROWTH`]).
     ///
     /// A scale an auto-tuner set ([`Self::set_auto_scale`]) is kept as its
     /// canvas pixels: the new size gets the scale with about as many
@@ -275,11 +336,12 @@ impl ResolutionState {
         self.native_w = native_w.max(1.0);
         self.native_h = native_h.max(1.0);
         self.dpr = dpr;
-        if !self.user {
-            self.scale = match self.tuned_pixels {
+        if !self.apply_user_choice() {
+            let scale = match self.tuned_pixels {
                 Some(pixels) => self.scale_for(pixels),
                 None => self.auto_scale(),
             };
+            self.scale = self.lighter(scale);
         }
     }
 
@@ -310,7 +372,7 @@ impl ResolutionState {
         if self.user || !scale.is_finite() {
             return None;
         }
-        let ceiling = self.cap.min(self.policy.max_scale);
+        let ceiling = self.lighter(self.cap.min(self.policy.max_scale));
         let scale = scale.min(ceiling).max(self.policy.min_scale);
         self.tuned_pixels = Some(self.native_w * self.native_h * scale * scale);
         if (scale - self.scale).abs() < 1e-9 {
@@ -329,7 +391,7 @@ impl ResolutionState {
         if self.user {
             return false;
         }
-        let auto = self.auto_scale();
+        let auto = self.lighter(self.auto_scale());
         let changed = (auto - self.scale).abs() >= 1e-9;
         self.scale = auto;
         changed
@@ -359,7 +421,7 @@ impl ResolutionState {
     }
 
     /// The user moved the slider to `percent`. Returns the new scale (what
-    /// to store).
+    /// to store, with [`Self::native_pixels`]).
     pub fn set_percent(&mut self, percent: f64) -> f64 {
         let percent = if percent.is_finite() && percent != 0.0 {
             percent
@@ -369,7 +431,20 @@ impl ResolutionState {
         self.scale = self.policy.from_percent(percent);
         self.user = true;
         self.tuned_pixels = None;
+        self.user_choice = Some((self.scale, self.native_pixels()));
         self.scale
+    }
+
+    /// Back to the default (the Auto button): forgets the user's scale and
+    /// any auto-tuner's. Returns whether the scale changed.
+    pub fn use_auto(&mut self) -> bool {
+        self.user_choice = None;
+        self.user = false;
+        self.tuned_pixels = None;
+        let auto = self.auto_scale();
+        let changed = (auto - self.scale).abs() >= 1e-9;
+        self.scale = auto;
+        changed
     }
 }
 
@@ -423,6 +498,10 @@ mod tests {
         #[serde(default)]
         coarse: bool,
         stored: Option<f64>,
+        #[serde(default)]
+        stored_pixels: Option<f64>,
+        #[serde(default)]
+        legacy_stored: bool,
         steps: Vec<Step>,
     }
 
@@ -430,7 +509,12 @@ mod tests {
     #[serde(tag = "do", rename_all = "camelCase")]
     enum Step {
         #[serde(rename_all = "camelCase")]
-        Expect { scale: f64, size: (u32, u32) },
+        Expect {
+            scale: f64,
+            size: (u32, u32),
+            #[serde(default)]
+            user: Option<bool>,
+        },
         #[serde(rename_all = "camelCase")]
         Resize {
             native_w: f64,
@@ -449,6 +533,8 @@ mod tests {
         AutoScale { scale: f64, applied: Option<f64> },
         #[serde(rename_all = "camelCase")]
         ClearAutoScale { changed: bool },
+        #[serde(rename_all = "camelCase")]
+        UseAuto { changed: bool },
     }
 
     fn fixture() -> Fixture {
@@ -510,13 +596,21 @@ mod tests {
                 case.dpr,
                 device,
                 case.stored,
-            );
+            )
+            .with_stored_pixels(if case.legacy_stored {
+                None
+            } else {
+                Some(case.stored_pixels.unwrap_or(case.native_w * case.native_h))
+            });
             for (index, step) in case.steps.iter().enumerate() {
                 let at = format!("{} step {index}", case.name);
                 match *step {
-                    Step::Expect { scale, size } => {
+                    Step::Expect { scale, size, user } => {
                         assert!((state.scale() - scale).abs() < 1e-9, "{at}: scale");
                         assert_eq!(state.backing(), size, "{at}: size");
+                        if let Some(user) = user {
+                            assert_eq!(state.is_user(), user, "{at}: user");
+                        }
                     }
                     Step::Resize {
                         native_w,
@@ -547,6 +641,9 @@ mod tests {
                     }
                     Step::ClearAutoScale { changed } => {
                         assert_eq!(state.clear_auto_scale(), changed, "{at}: changed");
+                    }
+                    Step::UseAuto { changed } => {
+                        assert_eq!(state.use_auto(), changed, "{at}: changed");
                     }
                 }
             }

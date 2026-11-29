@@ -89,9 +89,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "awsm-renderer"
-version = "0.46.0"
+version = "0.46.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa080927b152825c0d1a3e040ec01157d6e0671d9c1caf97bf1874013919a7ab"
+checksum = "e5695b05179542ac6163d681cab63ff266e08062fbf3df51e8a4b1f11a351186"
 dependencies = [
  "anyhow",
  "askama",
@@ -116,9 +116,9 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-core"
-version = "0.46.0"
+version = "0.46.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7bf9dd322e4c5ff163b8cb12c154bb6826db7a56037ea560bba0107f8a0c14d"
+checksum = "25e47f739c9fa96a669df0e0367f8e606ad0ccf2b572a50d718972bc295d9c95"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-kit-ui-harness"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "awsm-renderer-settings",
  "awsm-renderer-stats",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-kit-web"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "js-sys",
  "serde",
@@ -160,9 +160,9 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-materials"
-version = "0.46.0"
+version = "0.46.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2de3d1b3d498c6063cd148b413d18853d39c987152d5d59253340daa6d0cd515"
+checksum = "3be4ae2fc58a4abdbe4b1d6bc21ba7095429db35f418e05970e3098d9f1fcdca"
 dependencies = [
  "awsm-renderer-core",
  "thiserror 2.0.21",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-settings"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "awsm-renderer",
  "awsm-renderer-kit-web",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-stats"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "awsm-renderer",
  "awsm-renderer-kit-web",
@@ -222,9 +222,9 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-tangents"
-version = "0.46.0"
+version = "0.46.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e254bd76aad095dbe5f6bb5c51551d131026cf0b1cc3b574a280e3709470d404"
+checksum = "29589bda7d782fa1e4cd9b6ee5c200c207bfed4e607586e1e64c7528395174c9"
 dependencies = [
  "bevy_mikktspace",
 ]

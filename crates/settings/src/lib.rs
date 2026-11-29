@@ -45,7 +45,9 @@ pub use protocol::{
 pub use resolution::{ResolutionPolicy, ResolutionState};
 
 #[cfg(feature = "renderer")]
-pub use worker::{apply_anti_aliasing, post_to_page, probe_gpu, AaCompileEvent};
+pub use worker::{
+    apply_anti_aliasing, post_to_page, probe_gpu, probe_gpu_with_power_preference, AaCompileEvent,
+};
 
 #[cfg(feature = "scene")]
 pub use scene::scene_anti_aliasing;

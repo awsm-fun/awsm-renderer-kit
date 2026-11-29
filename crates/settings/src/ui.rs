@@ -17,7 +17,9 @@ use std::rc::Rc;
 use awsm_renderer_kit_web::coarse_pointer;
 use awsm_renderer_kit_web::dom::{append, attr, el, el_text, on, set_shown, Modal, ModalOptions};
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlSelectElement};
+use web_sys::{
+    Element, HtmlButtonElement, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlSelectElement,
+};
 
 use crate::store::{observe_canvas, CanvasSize};
 use crate::{
@@ -86,6 +88,7 @@ struct Dom {
     compiling: Modal,
     compiling_line: HtmlElement,
     res_label: HtmlElement,
+    res_auto: HtmlButtonElement,
     res_slider: HtmlInputElement,
     aa_select: HtmlSelectElement,
     hint: Option<HtmlElement>,
@@ -153,7 +156,10 @@ impl SettingsPanel {
                 software: false,
             },
             stored_scale,
-        );
+        )
+        // The size it was chosen at: it holds while the canvas is not much
+        // bigger (one stored before 0.1.5 has none, and holds nowhere).
+        .with_stored_pixels(store.res_pixels());
         // The software GPU is known already: taken like a late report, so it
         // logs the same line.
         if let Some(gpu) = options.gpu {
@@ -303,9 +309,26 @@ impl SettingsPanel {
                 let percent = slider.value().parse::<f64>().unwrap_or(f64::NAN);
                 let scale = inner.resolution.set_percent(percent);
                 inner.store.set_res_scale(scale);
+                let pixels = inner.resolution.native_pixels();
+                inner.store.set_res_pixels(pixels);
                 inner.show_scale();
             }
             panel.emit_resize();
+        });
+        let auto = self.inner.borrow().dom.res_auto.clone();
+        let panel = self.clone();
+        on(&auto, "click", move |_| {
+            let changed = {
+                let mut inner = panel.inner.borrow_mut();
+                inner.store.clear_res_scale();
+                let changed = inner.resolution.use_auto();
+                inner.show_scale();
+                let _ = inner.dom.res_slider.focus();
+                changed
+            };
+            if changed {
+                panel.emit_resize();
+            }
         });
         let panel = self.clone();
         on(&select.clone(), "change", move |_| {
@@ -444,6 +467,8 @@ impl Inner {
         self.dom
             .res_label
             .set_text_content(Some(&format!("Resolution — {percent}%")));
+        let auto = !self.resolution.has_user_choice();
+        attr(&self.dom.res_auto, "aria-pressed", &auto.to_string());
     }
 
     fn show_mode(&self) {
@@ -502,7 +527,13 @@ fn build(
     res_slider.set_max(&ResolutionPolicy::percent(policy.max_scale).to_string());
     res_slider.set_step(&((policy.step * 100.0).round().max(1.0) as u32).to_string());
     attr(&res_slider, "aria-label", "render resolution");
+    // Pressed while the resolution is wholly automatic; with a user choice
+    // (holding, or outgrown and still capping it), a press goes back to it.
+    let res_auto: HtmlButtonElement = el_text("button", "settings-auto", "Auto").unchecked_into();
+    res_auto.set_type("button");
+    res_auto.set_title("Pick the resolution for this screen automatically");
     append(&res_row, &res_label);
+    append(&res_row, &res_auto);
     append(&res_row, &res_slider);
     append(&card, &res_row);
 
@@ -573,6 +604,7 @@ fn build(
         compiling: Modal::new(compiling, ModalOptions::default()),
         compiling_line,
         res_label,
+        res_auto,
         res_slider,
         aa_select,
         hint,

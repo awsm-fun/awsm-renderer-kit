@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.5
+
+Needs awsm-renderer 0.46.1.
+
+- **Resolution: Auto, and a choice that stays with its canvas.** The
+  Settings row gets an Auto button beside the slider (`.settings-auto`, for
+  the app to style): pressed (`aria-pressed`) while the scale is the
+  default, and after a slider drag a press forgets the user's choice and
+  returns to it. A slider choice is now stored with the canvas's native
+  pixels (`res_pixels`) and holds while the canvas has at most 1.25× that
+  (`USER_SCALE_GROWTH`). On a much bigger canvas (fullscreen, another
+  screen) the default applies, or the choice if that is lower, until the
+  canvas is back near its size; an auto-tuner is held under it the same
+  way. A scale stored before 0.1.5 has no size and becomes the default:
+  this un-sticks a 100% chosen once (in a small frame, on another screen)
+  that then followed the user everywhere. `ResolutionState::with_stored_pixels`,
+  `native_pixels`, `use_auto` (JS: the constructor's `storedPixels`,
+  `nativePixels`, `useAuto`). `?reset` also clears `res_pixels`. The
+  fixture gains the cases.
+- **`probe_gpu` asks for the GPU the renderer will use**:
+  `awsm_renderer::core::adapter::request_adapter` with the renderer's
+  default preference (high-performance); `probe_gpu_with_power_preference`
+  for an app that builds its renderer with another.
+
 ## 0.1.4
 
 Additive only.

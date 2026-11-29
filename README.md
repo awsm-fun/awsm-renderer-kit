@@ -89,7 +89,7 @@ before `load_scene_for_player`).
 
 `web` feature (page side): `SettingsStore::new(prefix)` with
 `with_reset_keys(..)`, `with_legacy_aa_keys(..)`, `res_scale` /
-`set_res_scale`, `aa` / `aa_id` / `set_aa`, `get_bool` / `set_bool`,
+`set_res_scale`, `res_pixels` / `set_res_pixels` / `clear_res_scale`, `aa` / `aa_id` / `set_aa`, `get_bool` / `set_bool`,
 `migrate_legacy_aa`, `reset_if_asked`, `reset_keys`, `url_aa`;
 `observe_canvas(canvas, FnMut(CanvasSize))`, `CanvasSize::of(canvas)`;
 `SettingsToPage::from_js`; `fullscreen::install(Some(&button),
@@ -195,7 +195,7 @@ serde-wasm-bindgen).
 The app's `init` carries the canvas and its own fields; it adds `width`,
 `height` and `aa` (the mode id) — `InitSettings`.
 
-Storage (all under the app's prefix): `res_scale` (`"0.80"`), `aa` (the id),
+Storage (all under the app's prefix): `res_scale` (`"0.80"`), `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the id),
 `stats` (`"1"`/`"0"`), `stats_open_<group>`. URL: `?reset` clears exactly
 those (plus registered keys); `?aa=<id>` overrides the mode for the session,
 unstored.
@@ -427,6 +427,25 @@ asks `retune_target(mode)` which lever applies:
   (`gpuMs`, `fps`, `refreshMs`, `frameInterval`).
 - **`TaaRenderScale`** (TAA): `AwsmRenderer::set_taa_render_scale` in the
   worker, through a message of the app's own (below).
+
+## The default resolution and the user's choice
+
+- The default is the policy's (the pixel budget, the device class), worked
+  out again on every resize; an app's auto-tuner may move it.
+- Settings marks it with the Auto button pressed. Dragging the slider makes
+  it the user's: stored (`res_scale`) with the canvas's native pixels at
+  that moment (`res_pixels`), and no auto-tuner moves it.
+- **The choice holds near the size it was made at:** while the canvas has at
+  most `USER_SCALE_GROWTH` (1.25) times those pixels. A smaller canvas is
+  cheaper, so it always holds. On a much bigger one (fullscreen, a larger
+  screen, an embed opened full size) the choice no longer says what it costs:
+  the default applies, or the choice if that is lower (never heavier than
+  either), and Auto shows pressed. Back near its size, the choice returns.
+- **Auto** (the `.settings-auto` button beside the slider, `aria-pressed`
+  while automatic) forgets the choice when pressed: both keys go, the
+  default and any auto-tuner take over again.
+- A scale stored before 0.1.5 has no `res_pixels` and holds nowhere, so such
+  a load starts from the default.
 
 ## TAA and the resolution setting
 
