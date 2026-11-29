@@ -8,6 +8,7 @@
 //! `false` or an `Err(String)`, never as a panic.
 
 pub mod dom;
+pub mod fullscreen;
 pub mod message;
 pub mod storage;
 pub mod url;

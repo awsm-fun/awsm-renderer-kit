@@ -8,7 +8,7 @@ app used to copy by hand, in one place:
 | `awsm-renderer-settings` (crate) | Anti-aliasing modes (Off, SMAA, MSAA 4×, TAA, TAA Quality / Balanced / Performance), defaults per device class, the resolution policy, storage and URL flags, applying a mode to the renderer behind a "compiling pipelines" overlay, the GPU probe, the settings messages, and a web-sys Settings panel |
 | `awsm-renderer-stats` (crate) | The stats panel's numbers: a worker-side collector (frame windows, warm-up, EMA, refresh rate, missed frames, frame budget, renderer CPU scopes and GPU passes), a serde `FrameReport` with app sections, and a web-sys panel that shows it |
 | `awsm-renderer-kit-web` (crate, internal) | localStorage, URL flags, `postMessage` and DOM helpers both crates share |
-| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `stats.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
+| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
 
 Built for awsm-renderer **0.46.0**. MIT OR Apache-2.0.
 
@@ -92,7 +92,9 @@ before `load_scene_for_player`).
 `set_res_scale`, `aa` / `aa_id` / `set_aa`, `get_bool` / `set_bool`,
 `migrate_legacy_aa`, `reset_if_asked`, `reset_keys`, `url_aa`;
 `observe_canvas(canvas, FnMut(CanvasSize))`, `CanvasSize::of(canvas)`;
-`SettingsToPage::from_js`.
+`SettingsToPage::from_js`; `fullscreen::install(Some(&button),
+FullscreenHooks { key, on_change })`, `fullscreen::toggle()`,
+`fullscreen::is_fullscreen()`, `fullscreen::available()` ([Fullscreen](#fullscreen)).
 
 `ui` feature: `SettingsPanel::new(container, canvas, store, &options, SettingsUi, log)`,
 `.start(canvas, SettingsHooks { on_resize, on_anti_alias, open_button, extra_rows })`,
@@ -151,6 +153,9 @@ const stats = installStats({ prefix, panel, button, post, onHelp, pagePart, appS
 stats.handleMessage(msg);      // → true for `stats`
 stats.pageFrame(ms, part, { frame });
 stats.setOpen(open); stats.isOpen(); stats.lastReport();
+
+import { installFullscreen, toggleFullscreen, isFullscreen } from './kit/fullscreen.js';
+installFullscreen({ button, key: 'KeyF', onChange(active) {} });
 ```
 
 `settings.js` also exports the policy functions (`ResolutionState`,
@@ -243,6 +248,37 @@ tmp=$(mktemp -d)
 curl -sL "https://codeload.github.com/awsm-fun/awsm-renderer-kit/tar.gz/refs/tags/$tag" | tar -xz -C "$tmp"
 "$tmp"/awsm-renderer-kit-*/scripts/sync-js.sh . --check
 ```
+
+### Fullscreen
+
+The page's real fullscreen (the Fullscreen API) for the app's own
+Fullscreen button and the F key: `fullscreen::install` in the crate (re-exported
+by `awsm-renderer-settings` with `web`), `installFullscreen` in
+`js/fullscreen.js`.
+
+- **The whole page** goes fullscreen, not the canvas, so the HUD, menus and
+  panels stay over it. The canvas follows the screen through the settings'
+  canvas observer, within the pixel budget, like any other resize.
+- **The app owns the button**: its place, look and words. The kit makes it
+  toggle, keeps `aria-pressed` on it in step (style the icon on that), and
+  hides it where the page cannot go fullscreen (an iPhone; an iframe without
+  `allow="fullscreen"`). Pass no button for the key alone, or `key: None` /
+  `null` for the button alone.
+- **F** toggles unless a modifier is held, the key repeats, or the focus is in
+  a field.
+- **Escape** is the browser's while fullscreen: it leaves fullscreen and the
+  page never sees the keydown. `on_change(active, by_page)` /
+  `onChange(active, { byPage })` hears every change, whatever caused it;
+  `by_page` / `byPage` is true when this page's own toggle (its button, F)
+  asked for it. A game that pauses on Escape should pause on a leave the
+  page did not ask for (`active` and `byPage` both false).
+- **In an iframe** (awsm.fun plays bundles in one, with `allow="fullscreen"`)
+  the frame goes fullscreen with the page. The host sees its iframe match
+  `:fullscreen`, and can hide its own chrome with CSS alone.
+- **GPU cost while fullscreen:** a `backdrop-filter` over the live canvas
+  (a frosted button or panel) re-reads the canvas every frame. Drop it while
+  fullscreen (`:root:fullscreen .my-button { backdrop-filter: none }` with an
+  opaque background) so the screen is the canvas and solid overlays only.
 
 ## How to adopt
 

@@ -12,7 +12,8 @@
 //! - **`scene`**: [`scene_anti_aliasing`], so a scene load keeps the app's
 //!   mode.
 //! - **`web`** (page side): [`SettingsStore`] (localStorage, `?reset`,
-//!   `?aa=`) and [`observe_canvas`].
+//!   `?aa=`), [`observe_canvas`], and [`fullscreen`] (the page's
+//!   Fullscreen button and F key).
 //! - **`ui`**: [`SettingsPanel`], the web-sys settings modal, compile
 //!   overlay and reduced-quality notice. The JS twin for pages without Rust
 //!   is `js/settings.js` in the kit repo.
@@ -51,6 +52,10 @@ pub use scene::scene_anti_aliasing;
 
 #[cfg(feature = "web")]
 pub use store::{observe_canvas, CanvasSize, SettingsStore};
+
+/// The page's Fullscreen button and F key ([`fullscreen::install`]).
+#[cfg(feature = "web")]
+pub use awsm_renderer_kit_web::fullscreen;
 
 #[cfg(feature = "ui")]
 pub use ui::{SettingsHooks, SettingsPanel, SettingsUi};

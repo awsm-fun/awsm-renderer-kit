@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.4
+
+Additive only.
+
+- **Fullscreen.** `awsm_renderer_kit_web::fullscreen` (re-exported as
+  `awsm_renderer_settings::fullscreen` with `web`) and its twin
+  `js/fullscreen.js`: the page's real fullscreen for the app's own button and
+  the F key. The whole page goes fullscreen, so the HUD stays; the app keeps
+  the button's place and look, the kit keeps `aria-pressed` in step, hides the
+  button where fullscreen is unavailable, and reports every change (Escape
+  included, which the page never sees as a key) to `on_change` / `onChange`,
+  with whether the page's own toggle asked for it.
+  See README, "Fullscreen". JS tested natively (`js/test/fullscreen.test.mjs`).
+
 ## 0.1.3
 
 - **The renderer's CPU timing tier follows the panel without overriding the
