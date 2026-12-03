@@ -2,7 +2,8 @@
 //! anti-aliasing menu, the app's own rows), the reduced-quality notice and
 //! the "compiling pipelines" overlay. No framework. The twin of
 //! `js/settings.js`'s `Settings`: the same DOM (ids `settings`, `res-label`,
-//! `res-slider`, `aa-select`, `quality-notice`, `aa-compile`,
+//! `res-slider`, `ss-label`, `ss-check`, `ss-slider`, `aa-select`,
+//! `quality-notice`, `aa-compile`,
 //! `aa-compile-line`; classes `settings-overlay`, `settings-modal`,
 //! `settings-row`, `settings-label`, `res-slider`, `settings-select`,
 //! `settings-hint`, `notice-text`, `notice-ok`, `compile-overlay`), so one
@@ -42,6 +43,8 @@ pub struct SettingsUi {
     pub compile_text: String,
     /// `false`: no anti-aliasing menu (an app with a fixed mode).
     pub show_aa: bool,
+    /// `false`: no supersampling row.
+    pub show_supersample: bool,
     /// Escape that closes the modal or the notice stops there (a game that
     /// pauses on Escape).
     pub escape_stops: bool,
@@ -64,6 +67,7 @@ impl Default for SettingsUi {
                            after that it's cached and instant."
                 .into(),
             show_aa: true,
+            show_supersample: true,
             escape_stops: false,
         }
     }
@@ -90,6 +94,9 @@ struct Dom {
     res_label: HtmlElement,
     res_auto: HtmlButtonElement,
     res_slider: HtmlInputElement,
+    ss_label: HtmlElement,
+    ss_check: HtmlInputElement,
+    ss_slider: HtmlInputElement,
     aa_select: HtmlSelectElement,
     hint: Option<HtmlElement>,
     card: HtmlElement,
@@ -99,6 +106,8 @@ struct Inner {
     store: SettingsStore,
     config: SettingsConfig,
     resolution: ResolutionState,
+    /// The supersampling amount the checkbox turns on (the last chosen).
+    ss_amount: f64,
     aa: AaMode,
     /// The mode of the latest `aa-compile-start`. A `done` says what runs
     /// only when that start was for the current pick: otherwise it answers
@@ -160,6 +169,11 @@ impl SettingsPanel {
         // The size it was chosen at: it holds while the canvas is not much
         // bigger (one stored before 0.1.5 has none, and holds nowhere).
         .with_stored_pixels(store.res_pixels());
+        resolution.set_supersample(store.supersample(&policy));
+        let ss_amount = store
+            .supersample_amount(&policy)
+            .or_else(|| policy.clamp_supersample(policy.supersample_default))
+            .unwrap_or(policy.supersample_min());
         // The software GPU is known already: taken like a late report, so it
         // logs the same line.
         if let Some(gpu) = options.gpu {
@@ -187,6 +201,7 @@ impl SettingsPanel {
                 store,
                 config,
                 resolution,
+                ss_amount,
                 aa,
                 started: None,
                 show_notice,
@@ -214,9 +229,21 @@ impl SettingsPanel {
     }
 
     /// Whether the resolution scale is the user's (stored, or set with the
-    /// slider). An auto-tuner never moves it.
+    /// slider), or supersampling is on. An auto-tuner never moves either.
     pub fn is_user_scale(&self) -> bool {
-        self.inner.borrow().resolution.is_user()
+        let inner = self.inner.borrow();
+        inner.resolution.is_user() || inner.resolution.supersample().is_some()
+    }
+
+    /// The supersampling amount, `None` while off.
+    pub fn supersample(&self) -> Option<f64> {
+        self.inner.borrow().resolution.supersample()
+    }
+
+    /// What the canvas renders at, as a multiple of native (the
+    /// supersampling amount while it is on, else the resolution scale).
+    pub fn effective_scale(&self) -> f64 {
+        self.inner.borrow().resolution.effective_scale()
     }
 
     /// `devicePixelRatio` (at least 1) as of the last resize.
@@ -296,6 +323,44 @@ impl SettingsPanel {
                 inner.show_scale();
             }
             panel.emit_resize();
+        });
+
+        let (ss_check, ss_slider) = {
+            let inner = self.inner.borrow();
+            (inner.dom.ss_check.clone(), inner.dom.ss_slider.clone())
+        };
+        let panel = self.clone();
+        on(&ss_check.clone(), "change", move |_| {
+            let changed = {
+                let mut inner = panel.inner.borrow_mut();
+                let amount = ss_check.checked().then_some(inner.ss_amount);
+                let changed = inner.resolution.set_supersample(amount);
+                inner.store.set_supersample(inner.resolution.supersample());
+                inner.show_scale();
+                changed
+            };
+            if changed {
+                panel.emit_resize();
+            }
+        });
+        let panel = self.clone();
+        on(&ss_slider.clone(), "input", move |_| {
+            let changed = {
+                let mut inner = panel.inner.borrow_mut();
+                let percent = ss_slider.value().parse::<f64>().unwrap_or(f64::NAN);
+                let Some(amount) = inner.resolution.policy.clamp_supersample(percent / 100.0)
+                else {
+                    return;
+                };
+                inner.ss_amount = amount;
+                let changed = inner.resolution.set_supersample(Some(amount));
+                inner.store.set_supersample(Some(amount));
+                inner.show_scale();
+                changed
+            };
+            if changed {
+                panel.emit_resize();
+            }
         });
 
         let (slider, select) = {
@@ -469,6 +534,21 @@ impl Inner {
             .set_text_content(Some(&format!("Resolution — {percent}%")));
         let auto = !self.resolution.has_user_choice();
         attr(&self.dom.res_auto, "aria-pressed", &auto.to_string());
+        // Supersampling sets the resolution aside while it is on.
+        let ss = self.resolution.supersample();
+        self.dom.res_slider.set_disabled(ss.is_some());
+        self.dom.res_auto.set_disabled(ss.is_some());
+        self.dom.ss_check.set_checked(ss.is_some());
+        self.dom.ss_slider.set_disabled(ss.is_none());
+        let amount = ss.unwrap_or(self.ss_amount);
+        self.dom
+            .ss_slider
+            .set_value(&ResolutionPolicy::percent(amount).to_string());
+        let text = match ss {
+            Some(amount) => format!("Supersampling — {}%", ResolutionPolicy::percent(amount)),
+            None => "Supersampling — off".to_string(),
+        };
+        self.dom.ss_label.set_text_content(Some(&text));
     }
 
     fn show_mode(&self) {
@@ -536,6 +616,36 @@ fn build(
     append(&res_row, &res_auto);
     append(&res_row, &res_slider);
     append(&card, &res_row);
+
+    // Supersampling: the canvas above native resolution (the browser scales
+    // it down), off by default; its amount while on.
+    let ss_row = el("div", "settings-row");
+    let ss_label = el_text("label", "settings-label", "Supersampling — off");
+    ss_label.set_id("ss-label");
+    attr(&ss_label, "for", "ss-check");
+    let ss_check: HtmlInputElement = el("input", "settings-check").unchecked_into();
+    ss_check.set_id("ss-check");
+    ss_check.set_type("checkbox");
+    attr(&ss_check, "aria-label", "supersampling");
+    ss_check.set_title(
+        "Render above the screen's resolution and scale down: smoother edges, at a \
+         much higher GPU cost (the amount squared)",
+    );
+    let ss_slider: HtmlInputElement = el("input", "res-slider").unchecked_into();
+    ss_slider.set_id("ss-slider");
+    ss_slider.set_type("range");
+    ss_slider.set_min(&ResolutionPolicy::percent(policy.supersample_min()).to_string());
+    ss_slider.set_max(
+        &ResolutionPolicy::percent(policy.supersample_max.max(policy.supersample_min()))
+            .to_string(),
+    );
+    ss_slider.set_step(&((policy.supersample_step * 100.0).round().max(1.0) as u32).to_string());
+    attr(&ss_slider, "aria-label", "supersampling amount");
+    append(&ss_row, &ss_label);
+    append(&ss_row, &ss_check);
+    append(&ss_row, &ss_slider);
+    set_shown(&ss_row, ui.show_supersample);
+    append(&card, &ss_row);
 
     let aa_row = el("div", "settings-row");
     let aa_label = el_text("label", "settings-label", "Anti-aliasing");
@@ -606,6 +716,9 @@ fn build(
         res_label,
         res_auto,
         res_slider,
+        ss_label,
+        ss_check,
+        ss_slider,
         aa_select,
         hint,
         card,

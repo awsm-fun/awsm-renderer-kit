@@ -32,7 +32,8 @@ pub struct ResolutionPolicy {
     /// The slider's floor (0.5). Below it the picture turns to mush for
     /// little more speed.
     pub min_scale: f64,
-    /// The ceiling (1.0): native resolution, never supersampled.
+    /// The resolution slider's ceiling (1.0): native resolution. Rendering
+    /// above native is supersampling, a separate opt-in (below).
     pub max_scale: f64,
     /// The slider's step (0.05). The default is rounded DOWN to it, so the
     /// thumb, its label and the real scale agree.
@@ -53,6 +54,29 @@ pub struct ResolutionPolicy {
     /// The largest canvas side assumed until the worker reports the GPU's
     /// real limit (8192: every WebGPU device supports at least this).
     pub max_texture: u32,
+    /// Supersampling (0.1.6): the user can render the canvas at more than
+    /// native resolution (the browser scales it down), off by default. Its
+    /// largest amount (2.0: four samples per screen pixel).
+    #[serde(default = "default_supersample_max")]
+    pub supersample_max: f64,
+    /// The supersampling slider's step (0.25).
+    #[serde(default = "default_supersample_step")]
+    pub supersample_step: f64,
+    /// The amount supersampling starts at when turned on (1.5).
+    #[serde(default = "default_supersample_default")]
+    pub supersample_default: f64,
+}
+
+fn default_supersample_max() -> f64 {
+    2.0
+}
+
+fn default_supersample_step() -> f64 {
+    0.25
+}
+
+fn default_supersample_default() -> f64 {
+    1.5
 }
 
 impl Default for ResolutionPolicy {
@@ -66,6 +90,9 @@ impl Default for ResolutionPolicy {
             coarse_start: 0.6,
             software_start: Some(0.5),
             max_texture: 8192,
+            supersample_max: default_supersample_max(),
+            supersample_step: default_supersample_step(),
+            supersample_default: default_supersample_default(),
         }
     }
 }
@@ -164,6 +191,23 @@ impl ResolutionPolicy {
     pub fn from_percent(&self, percent: f64) -> f64 {
         self.clamp(percent / 100.0)
     }
+
+    /// The smallest supersampling amount (one step above native).
+    pub fn supersample_min(&self) -> f64 {
+        1.0 + self.supersample_step.max(0.01)
+    }
+
+    /// A supersampling amount on the step, within its range; `None` (off)
+    /// for an amount at or below native, or not a number.
+    pub fn clamp_supersample(&self, amount: f64) -> Option<f64> {
+        if !amount.is_finite() || amount <= 1.0 {
+            return None;
+        }
+        let step = self.supersample_step.max(0.01);
+        let snapped = 1.0 + ((amount - 1.0) / step).round() * step;
+        let max = self.supersample_max.max(self.supersample_min());
+        Some(snapped.clamp(self.supersample_min(), max))
+    }
 }
 
 /// The page's resolution state: the canvas's native size, the device class
@@ -188,6 +232,10 @@ pub struct ResolutionState {
     /// pixels when it was chosen (`NaN`: unknown, as for a scale stored
     /// before 0.1.5). It holds up to [`USER_SCALE_GROWTH`] times that.
     user_choice: Option<(f64, f64)>,
+    /// Supersampling: the canvas at this multiple of native resolution (the
+    /// user's choice; the resolution scale is set aside while it is on, and
+    /// no auto-tuner moves either). `None`: off.
+    supersample: Option<f64>,
 }
 
 /// A scale the user chose holds while the canvas has at most this many times
@@ -223,6 +271,7 @@ impl ResolutionState {
             tuned_pixels: None,
             user_choice: stored
                 .map(|scale| (policy.clamp(scale), native_w.max(1.0) * native_h.max(1.0))),
+            supersample: None,
         };
         if !state.apply_user_choice() {
             state.scale = state.lighter(state.auto_scale());
@@ -315,8 +364,33 @@ impl ResolutionState {
 
     /// The backing-store size for the current state.
     pub fn backing(&self) -> (u32, u32) {
-        self.policy
-            .backing_size(self.native_w, self.native_h, self.scale, self.max_texture)
+        self.policy.backing_size(
+            self.native_w,
+            self.native_h,
+            self.effective_scale(),
+            self.max_texture,
+        )
+    }
+
+    /// The supersampling amount, `None` while off.
+    pub fn supersample(&self) -> Option<f64> {
+        self.supersample
+    }
+
+    /// What the canvas renders at, as a multiple of native: the
+    /// supersampling amount while it is on, else the resolution scale.
+    pub fn effective_scale(&self) -> f64 {
+        self.supersample.unwrap_or(self.scale)
+    }
+
+    /// Turns supersampling on at `amount` (snapped to the step, within the
+    /// range) or off (`None`, or an amount at or below native). Returns
+    /// whether the canvas size changes.
+    pub fn set_supersample(&mut self, amount: Option<f64>) -> bool {
+        let next = amount.and_then(|a| self.policy.clamp_supersample(a));
+        let before = self.effective_scale();
+        self.supersample = next;
+        (self.effective_scale() - before).abs() >= 1e-9
     }
 
     /// The canvas's layout size or the pixel ratio changed. The default
@@ -369,7 +443,8 @@ impl ResolutionState {
     /// applied, or `None` if nothing changed (a user scale, or the same
     /// scale).
     pub fn set_auto_scale(&mut self, scale: f64) -> Option<f64> {
-        if self.user || !scale.is_finite() {
+        // Supersampling is the user's choice too: an auto-tuner leaves it.
+        if self.user || self.supersample.is_some() || !scale.is_finite() {
             return None;
         }
         let ceiling = self.lighter(self.cap.min(self.policy.max_scale));
@@ -514,7 +589,11 @@ mod tests {
             size: (u32, u32),
             #[serde(default)]
             user: Option<bool>,
+            #[serde(default)]
+            effective: Option<f64>,
         },
+        #[serde(rename_all = "camelCase")]
+        Supersample { amount: Option<f64>, changed: bool },
         #[serde(rename_all = "camelCase")]
         Resize {
             native_w: f64,
@@ -605,12 +684,25 @@ mod tests {
             for (index, step) in case.steps.iter().enumerate() {
                 let at = format!("{} step {index}", case.name);
                 match *step {
-                    Step::Expect { scale, size, user } => {
+                    Step::Expect {
+                        scale,
+                        size,
+                        user,
+                        effective,
+                    } => {
                         assert!((state.scale() - scale).abs() < 1e-9, "{at}: scale");
                         assert_eq!(state.backing(), size, "{at}: size");
                         if let Some(user) = user {
                             assert_eq!(state.is_user(), user, "{at}: user");
                         }
+                        let effective = effective.unwrap_or(scale);
+                        assert!(
+                            (state.effective_scale() - effective).abs() < 1e-9,
+                            "{at}: effective"
+                        );
+                    }
+                    Step::Supersample { amount, changed } => {
+                        assert_eq!(state.set_supersample(amount), changed, "{at}: changed");
                     }
                     Step::Resize {
                         native_w,

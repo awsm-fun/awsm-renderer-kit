@@ -5396,6 +5396,140 @@
      "changed": false
     }
    ]
+  },
+  {
+   "name": "supersampling on a 1x monitor (0.1.6)",
+   "nativeW": 1512,
+   "nativeH": 860,
+   "dpr": 1,
+   "stored": null,
+   "steps": [
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "size": [
+      1512,
+      860
+     ]
+    },
+    {
+     "do": "supersample",
+     "amount": 1.5,
+     "changed": true
+    },
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "effective": 1.5,
+     "size": [
+      2268,
+      1290
+     ]
+    },
+    {
+     "do": "autoScale",
+     "scale": 0.8,
+     "applied": null
+    },
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "effective": 1.5,
+     "size": [
+      2268,
+      1290
+     ]
+    },
+    {
+     "do": "supersample",
+     "amount": 3,
+     "changed": true
+    },
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "effective": 2.0,
+     "size": [
+      3024,
+      1720
+     ]
+    },
+    {
+     "do": "supersample",
+     "amount": 1.6,
+     "changed": true
+    },
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "effective": 1.5,
+     "size": [
+      2268,
+      1290
+     ]
+    },
+    {
+     "do": "resize",
+     "nativeW": 1000,
+     "nativeH": 600,
+     "dpr": 1
+    },
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "effective": 1.5,
+     "size": [
+      1500,
+      900
+     ]
+    },
+    {
+     "do": "gpuInfo",
+     "isFallback": false,
+     "maxTextureDim": 1200,
+     "lowered": false
+    },
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "effective": 1.5,
+     "size": [
+      1200,
+      900
+     ]
+    },
+    {
+     "do": "supersample",
+     "amount": null,
+     "changed": true
+    },
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "size": [
+      1000,
+      600
+     ]
+    },
+    {
+     "do": "supersample",
+     "amount": 1.0,
+     "changed": false
+    },
+    {
+     "do": "autoScale",
+     "scale": 0.8,
+     "applied": 0.8
+    },
+    {
+     "do": "expect",
+     "scale": 0.8,
+     "size": [
+      800,
+      480
+     ]
+    }
+   ]
   }
  ]
 }

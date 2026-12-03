@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.6
+
+Additive: off by default, nothing differs until the user turns it on.
+
+- **Supersampling.** A Settings row with a checkbox and an amount slider
+  (125–200%): the canvas renders above native resolution and the browser
+  scales it down, for displays where anti-aliasing at native still reads as
+  stepped. The resolution slider is set aside while it is on, and no
+  auto-tuner moves either. Stored as `ss` / `ss_amount` (cleared by
+  `?reset`). Policy fields `supersample_max`, `supersample_step`,
+  `supersample_default` (serde defaults, so an older worker's policy still
+  parses). Both twins, against new fixture cases. See README,
+  "Supersampling".
+
 ## 0.1.5
 
 Needs awsm-renderer 0.46.1.

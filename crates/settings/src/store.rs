@@ -13,6 +13,8 @@ use crate::{migrate_legacy_aa, AaMode, ResolutionPolicy, SettingsConfig};
 /// |---|---|
 /// | `<prefix>res_scale` | the resolution scale, two decimals (`"0.80"`) |
 /// | `<prefix>res_pixels` | the canvas's native pixels when it was chosen (it holds while the canvas is not much bigger) |
+/// | `<prefix>ss` | supersampling on, at this amount (`"1.50"`); absent: off |
+/// | `<prefix>ss_amount` | the last supersampling amount chosen (kept while it is off) |
 /// | `<prefix>aa` | the mode id (`"taa"`) |
 /// | `<prefix>stats` | the stats panel shown (`"1"` / `"0"`) |
 /// | `<prefix>stats_open_<group>` | a stats group expanded |
@@ -90,6 +92,33 @@ impl SettingsStore {
         storage::remove(&self.key("res_pixels"));
     }
 
+    /// Supersampling, if it is on: its amount, on the policy's step and
+    /// range.
+    pub fn supersample(&self, policy: &ResolutionPolicy) -> Option<f64> {
+        let amount: f64 = storage::get(&self.key("ss"))?.trim().parse().ok()?;
+        policy.clamp_supersample(amount)
+    }
+
+    /// The last supersampling amount chosen (what turning it on again
+    /// restores), on the policy's step and range.
+    pub fn supersample_amount(&self, policy: &ResolutionPolicy) -> Option<f64> {
+        let amount: f64 = storage::get(&self.key("ss_amount"))?.trim().parse().ok()?;
+        policy.clamp_supersample(amount)
+    }
+
+    /// Stores supersampling on at `amount`, or off (`None`; the last amount
+    /// stays in `ss_amount`).
+    pub fn set_supersample(&self, amount: Option<f64>) {
+        match amount {
+            Some(amount) => {
+                let value = ResolutionPolicy::format_stored(amount);
+                storage::set(&self.key("ss"), &value);
+                storage::set(&self.key("ss_amount"), &value);
+            }
+            None => storage::remove(&self.key("ss")),
+        }
+    }
+
     /// The stored mode id, as stored (check it with
     /// [`SettingsConfig::parse`]).
     pub fn aa_id(&self) -> Option<String> {
@@ -132,12 +161,14 @@ impl SettingsStore {
     }
 
     /// The keys `?reset` clears that are present now: the kit's own
-    /// (`res_scale`, `res_pixels`, `aa`, `stats`, every `stats_open_*`), the legacy pair
+    /// (`res_scale`, `res_pixels`, `ss`, `ss_amount`, `aa`, `stats`, every `stats_open_*`), the legacy pair
     /// and the app's registered keys. Nothing else under the prefix.
     pub fn reset_keys(&self) -> Vec<String> {
         let mut keys = vec![
             self.key("res_scale"),
             self.key("res_pixels"),
+            self.key("ss"),
+            self.key("ss_amount"),
             self.key("aa"),
             self.key("stats"),
         ];

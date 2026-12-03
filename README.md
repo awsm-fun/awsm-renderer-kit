@@ -89,7 +89,8 @@ before `load_scene_for_player`).
 
 `web` feature (page side): `SettingsStore::new(prefix)` with
 `with_reset_keys(..)`, `with_legacy_aa_keys(..)`, `res_scale` /
-`set_res_scale`, `res_pixels` / `set_res_pixels` / `clear_res_scale`, `aa` / `aa_id` / `set_aa`, `get_bool` / `set_bool`,
+`set_res_scale`, `res_pixels` / `set_res_pixels` / `clear_res_scale`, `supersample` /
+`supersample_amount` / `set_supersample`, `aa` / `aa_id` / `set_aa`, `get_bool` / `set_bool`,
 `migrate_legacy_aa`, `reset_if_asked`, `reset_keys`, `url_aa`;
 `observe_canvas(canvas, FnMut(CanvasSize))`, `CanvasSize::of(canvas)`;
 `SettingsToPage::from_js`; `fullscreen::install(Some(&button),
@@ -195,7 +196,7 @@ serde-wasm-bindgen).
 The app's `init` carries the canvas and its own fields; it adds `width`,
 `height` and `aa` (the mode id) — `InitSettings`.
 
-Storage (all under the app's prefix): `res_scale` (`"0.80"`), `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the id),
+Storage (all under the app's prefix): `res_scale` (`"0.80"`), `res_pixels` (the canvas's native pixels when it was chosen), `ss` (the supersampling amount while it is on, `"1.50"`), `ss_amount` (the last amount chosen), `aa` (the id),
 `stats` (`"1"`/`"0"`), `stats_open_<group>`. URL: `?reset` clears exactly
 those (plus registered keys); `?aa=<id>` overrides the mode for the session,
 unstored.
@@ -446,6 +447,33 @@ asks `retune_target(mode)` which lever applies:
   default and any auto-tuner take over again.
 - A scale stored before 0.1.5 has no `res_pixels` and holds nowhere, so such
   a load starts from the default.
+
+## Supersampling
+
+An opt-in third lever (0.1.6), for a display whose pixels are big enough
+that even good anti-aliasing reads as stepped (a 1x external monitor): the
+canvas renders **above** native resolution and the browser scales it down.
+
+- Settings gets a **Supersampling** row: a checkbox (`#ss-check`,
+  `.settings-check`, off by default) and an amount slider (`#ss-slider`,
+  class `res-slider`, 125–200% in 25% steps) labelled `#ss-label`
+  ("Supersampling — 150%" / "— off"). `SettingsUi::show_supersample` /
+  `showSupersample: false` hides it.
+- While it is on, the canvas is native × the amount; the resolution slider
+  and Auto are disabled (the resolution scale is kept for when it goes off).
+  Off, nothing differs from 0.1.5.
+- It is the user's choice: an auto-tuner never moves it, nor the resolution
+  scale while it is on (`set_auto_scale` returns nothing; `is_user_scale` is
+  true). It costs about the amount squared in GPU time per frame (200% is
+  four times the pixels), which the user sees in the frame rate.
+- The policy's `supersample_max` (2.0), `supersample_step` (0.25) and
+  `supersample_default` (1.5, the amount the checkbox first turns on); a
+  policy from an older worker deserializes with those. `ResolutionState::
+  set_supersample(Option<f64>)`, `supersample()`, `effective_scale()`;
+  `SettingsPanel::supersample()` / `effective_scale()` (JS: `supersample()`,
+  `effectiveScale()`).
+- The canvas never exceeds the GPU's largest texture: the backing size is
+  clamped as before.
 
 ## TAA and the resolution setting
 

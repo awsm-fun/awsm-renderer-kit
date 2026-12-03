@@ -52,6 +52,9 @@ test('state sequences match the fixture', () => {
         const { width, height } = state.backing();
         assert.deepEqual([width, height], step.size, `${at} size`);
         if (step.user !== undefined) assert.equal(state.isUser(), step.user, `${at} user`);
+        close(state.effectiveScale, step.effective ?? step.scale, `${at} effective`);
+      } else if (step.do === 'supersample') {
+        assert.equal(state.setSupersample(step.amount), step.changed, `${at} changed`);
       } else if (step.do === 'useAuto') {
         assert.equal(state.useAuto(), step.changed, `${at} changed`);
       } else if (step.do === 'resize') {
