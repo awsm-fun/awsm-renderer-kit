@@ -248,9 +248,10 @@ impl StatsPanel {
             report.budget.clone(),
             report.display.clone(),
             report.gpu.clone(),
-            report.renderer.clone(),
         ]
         .into_iter()
+        .chain((!report.passes.is_unset()).then(|| report.passes.clone()))
+        .chain(std::iter::once(report.renderer.clone()))
         .chain(report.app.iter().cloned())
         .chain(extra.unwrap_or_default())
         .chain(std::iter::once(report.page.clone()))

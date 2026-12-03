@@ -23,6 +23,9 @@ pub struct FrameReport {
     pub budget: StatGroup,
     pub display: StatGroup,
     pub gpu: StatGroup,
+    /// Per-pass call counts (0.1.7; absent from older workers).
+    #[serde(default, skip_serializing_if = "StatGroup::is_unset")]
+    pub passes: StatGroup,
     pub renderer: StatGroup,
     /// The app's sections (physics, poses, a sim, a C app), between the
     /// renderer and the page.
@@ -36,8 +39,10 @@ pub struct FrameReport {
 impl FrameReport {
     /// Every group, top to bottom.
     pub fn groups(&self) -> impl Iterator<Item = &StatGroup> {
-        [&self.budget, &self.display, &self.gpu, &self.renderer]
+        [&self.budget, &self.display, &self.gpu]
             .into_iter()
+            .chain((!self.passes.is_unset()).then_some(&self.passes))
+            .chain(std::iter::once(&self.renderer))
             .chain(self.app.iter())
             .chain(std::iter::once(&self.page))
     }
@@ -76,6 +81,11 @@ pub struct StatGroup {
 pub type AppSection = StatGroup;
 
 impl StatGroup {
+    /// Never set (an older worker's report has no such group).
+    pub fn is_unset(&self) -> bool {
+        self.id.is_empty()
+    }
+
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -220,6 +230,7 @@ mod tests {
             budget: StatGroup::new("budget", "frame budget"),
             display: StatGroup::new("display", "display"),
             gpu: StatGroup::new("gpu", "GPU"),
+            passes: StatGroup::new("passes", "render passes"),
             renderer: StatGroup::new("renderer", "renderer"),
             app: vec![StatGroup::new("app", "app").budget_ms(Some(1.5)).bad(true)],
             page: StatGroup::new("page", "page"),
@@ -233,6 +244,9 @@ mod tests {
         let back: FrameReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back, report);
         let ids: Vec<_> = report.groups().map(|g| g.id.as_str()).collect();
-        assert_eq!(ids, ["budget", "display", "gpu", "renderer", "app", "page"]);
+        assert_eq!(
+            ids,
+            ["budget", "display", "gpu", "passes", "renderer", "app", "page"]
+        );
     }
 }

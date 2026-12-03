@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.7
+
+Needs awsm-renderer 0.46.9.
+
+- **Per-pass call counts in the stats panel.** A "render passes" group
+  (id `passes`, under GPU): per frame, how many times each render / compute
+  pass runs, with its draws (and instances) and dispatches (and workgroups),
+  busiest first; the headline totals passes, draws and dispatches. Counted
+  only while the group is open (`TimingSource::set_pass_counting`; the
+  renderer's `profiling::set_pass_counting`), so closed it costs nothing.
+  `TimingSource::pass_counts` (default `None`), `PassTotals`, `PASSES`;
+  `FrameReport::passes` (absent from an older worker's report: both panels
+  skip it).
+
 ## 0.1.6
 
 Additive: off by default, nothing differs until the user turns it on.

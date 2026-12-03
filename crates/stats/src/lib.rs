@@ -33,10 +33,10 @@ mod renderer;
 mod ui;
 
 pub use collector::{
-    duration_row, frame_headline, step_headline, FrameInput, LateStats, ScopeKind, ScopeTotal,
-    SectionSpec, StatsCollector, StatsConfig, TimingSource, Window, BUDGET, DISPLAY, FOLD_UNDER_MS,
-    GAP_MS, GPU, GPU_EMPTY_WINDOWS, LATE_WINDOWS, MAX_WINDOW_MS, MIN_WINDOW_MS, PAGE, RENDERER,
-    SHARE_WARN, WARMUP_FRAMES,
+    duration_row, frame_headline, step_headline, FrameInput, LateStats, PassTotals, ScopeKind,
+    ScopeTotal, SectionSpec, StatsCollector, StatsConfig, TimingSource, Window, BUDGET, DISPLAY,
+    FOLD_UNDER_MS, GAP_MS, GPU, GPU_EMPTY_WINDOWS, LATE_WINDOWS, MAX_WINDOW_MS, MIN_WINDOW_MS,
+    PAGE, PASSES, RENDERER, SHARE_WARN, WARMUP_FRAMES,
 };
 pub use ema::{smooth, NamedMeans, Smoother, EMA_ALPHA};
 pub use protocol::{PagePart, StatsToPage, StatsToWorker};

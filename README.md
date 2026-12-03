@@ -174,6 +174,15 @@ such as `.settings-overlay { display: flex }`, which the Rust templates
 have. An app that shows or hides a kit element itself should do the same,
 or call the kit (`open()`, `close()`, `setOpen()`).
 
+### Per-pass call counts
+
+The stats panel's **render passes** group (0.1.7, under GPU): per frame,
+each render / compute pass's runs, draws (instances) and dispatches
+(workgroups), busiest first. Counted only while the group is open
+(`TimingSource::set_pass_counting` → awsm-renderer's
+`profiling::set_pass_counting`), so closed it costs nothing. An indirect
+draw or dispatch counts one instance / workgroup.
+
 ## Protocol
 
 Every message is a plain object with a kebab-case `type` and camelCase

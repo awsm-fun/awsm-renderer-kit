@@ -58,6 +58,8 @@ pub const SHARE_WARN: f64 = 0.8;
 pub const BUDGET: &str = "budget";
 pub const DISPLAY: &str = "display";
 pub const GPU: &str = "gpu";
+/// Per-pass call counts (0.1.7): counted only while this group is open.
+pub const PASSES: &str = "passes";
 pub const RENDERER: &str = "renderer";
 pub const PAGE: &str = "page";
 
@@ -170,6 +172,29 @@ pub trait TimingSource {
     fn gpu_passes(&self) -> Vec<(String, f64)>;
     /// Each CPU scope inside `render()` (not the whole-`render()` scope).
     fn cpu_scopes(&self) -> Vec<ScopeTotal>;
+    /// Per-pass call counts (running totals): the frames counted and each
+    /// pass label's totals. `None`: the source does not count (the default).
+    fn pass_counts(&self) -> Option<(u64, Vec<(String, PassTotals)>)> {
+        None
+    }
+    /// Counting on or off (it costs a little per draw while on). The
+    /// collector turns it on while the Passes group is open.
+    fn set_pass_counting(&self, on: bool) {
+        let _ = on;
+    }
+}
+
+/// One pass label's running call counts (see [`TimingSource::pass_counts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PassTotals {
+    /// Times a pass with this label was begun.
+    pub passes: u64,
+    pub draws: u64,
+    /// Instances those draws asked for (an indirect draw counts as one).
+    pub instances: u64,
+    pub dispatches: u64,
+    /// Workgroups those dispatches asked for (an indirect one counts as one).
+    pub workgroups: u64,
 }
 
 /// No renderer timings (a renderer built without GPU timing, or a test).
@@ -293,6 +318,13 @@ pub struct StatsCollector {
     gpu_base: Option<(f64, u64)>,
     /// The GPU group's pass totals and sampled-frame count at its start.
     gpu_pass_base: Option<(u64, Vec<(String, f64)>)>,
+    /// The Passes group's call totals and counted frames at its start.
+    pass_count_base: Option<(u64, Vec<(String, PassTotals)>)>,
+    /// Per pass, per frame over the last window: passes, draws, instances,
+    /// dispatches, workgroups (counts are exact, so not smoothed).
+    pass_count_means: Vec<(String, [f64; 5])>,
+    /// Whether the source counts at all (`None` until asked).
+    pass_counting: Option<bool>,
 
     // From the page.
     refresh: RefreshEstimator,
@@ -343,6 +375,9 @@ impl StatsCollector {
             scope_base: None,
             gpu_base: None,
             gpu_pass_base: None,
+            pass_count_base: None,
+            pass_count_means: Vec::new(),
+            pass_counting: None,
             refresh: RefreshEstimator::default(),
             page_parts: Vec::new(),
             page_frames: 0,
@@ -397,6 +432,10 @@ impl StatsCollector {
         if self.is_open(GPU) != gpu_was {
             self.gpu_pass_base = None;
             self.gpu_pass_means.clear();
+        }
+        if !self.is_open(PASSES) {
+            self.pass_count_base = None;
+            self.pass_count_means.clear();
         }
     }
 
@@ -481,6 +520,9 @@ impl StatsCollector {
             budget: group(StatGroup::new(BUDGET, "frame budget")),
             display: StatGroup::new(DISPLAY, "display").headline("—"),
             gpu: group(StatGroup::new(GPU, "GPU").lane("gpu")),
+            passes: StatGroup::new(PASSES, "render passes")
+                .lane("gpu")
+                .headline("open to count"),
             renderer: group(StatGroup::new(RENDERER, &self.config.renderer_label).lane("renderer")),
             app: self
                 .config
@@ -559,6 +601,15 @@ impl StatsCollector {
         if self.is_open(GPU) && self.gpu_pass_base.is_none() {
             let sampled = timings.gpu_frame().map_or(0, |frame| frame.1);
             self.gpu_pass_base = Some((sampled, timings.gpu_passes()));
+        }
+        // Pass counting follows the Passes group: on while it is open.
+        let counting = self.is_open(PASSES);
+        if self.pass_counting != Some(counting) {
+            timings.set_pass_counting(counting);
+            self.pass_counting = Some(counting);
+        }
+        if counting && self.pass_count_base.is_none() {
+            self.pass_count_base = timings.pass_counts();
         }
         self.interval = input.interval.max(1);
 
@@ -698,6 +749,33 @@ impl StatsCollector {
     /// The renderer group's phases and scopes, and the GPU group's passes,
     /// over the frames they were measured on.
     fn close_breakdowns(&mut self, timings: &impl TimingSource) {
+        if self.is_open(PASSES) {
+            if let (Some((f0, base)), Some((f1, now))) =
+                (self.pass_count_base.take(), timings.pass_counts())
+            {
+                if f1 > f0 {
+                    let n = (f1 - f0) as f64;
+                    self.pass_count_means = now
+                        .iter()
+                        .filter_map(|(name, t)| {
+                            let b = base
+                                .iter()
+                                .find(|(bn, _)| bn == name)
+                                .map_or(PassTotals::default(), |(_, b)| *b);
+                            let d = [
+                                t.passes.saturating_sub(b.passes),
+                                t.draws.saturating_sub(b.draws),
+                                t.instances.saturating_sub(b.instances),
+                                t.dispatches.saturating_sub(b.dispatches),
+                                t.workgroups.saturating_sub(b.workgroups),
+                            ];
+                            (d[0] > 0).then(|| (name.clone(), d.map(|v| v as f64 / n)))
+                        })
+                        .collect();
+                }
+                self.pass_count_base = Some((f1, now));
+            }
+        }
         if self.renderer_detail() && self.phase_frames > 0 {
             let n = f64::from(self.phase_frames);
             let phases = self
@@ -780,6 +858,7 @@ impl StatsCollector {
             budget: self.budget_group(period, hz.as_deref(), &app),
             display: self.display_group(hz.as_deref()),
             gpu: self.gpu_group(),
+            passes: self.passes_group(),
             renderer: self.renderer_group(),
             app,
             page: self.page_group(),
@@ -931,6 +1010,67 @@ impl StatsCollector {
             .rows(rows)
     }
 
+    fn passes_group(&self) -> StatGroup {
+        let open = self.is_open(PASSES);
+        let counts = |v: f64| {
+            if (v - v.round()).abs() < 0.05 {
+                format!("{}", v.round() as u64)
+            } else {
+                fixed(v, 1)
+            }
+        };
+        let (mut passes, mut draws, mut dispatches) = (0.0, 0.0, 0.0);
+        for (_, m) in &self.pass_count_means {
+            passes += m[0];
+            draws += m[1];
+            dispatches += m[3];
+        }
+        let headline = if !open {
+            "open to count".to_string()
+        } else if self.pass_counting == Some(true) && self.pass_count_means.is_empty() {
+            if self.pass_count_base.is_none() {
+                "n/a".to_string()
+            } else {
+                "counting…".to_string()
+            }
+        } else {
+            format!(
+                "{} passes · {} draws · {} dispatches / frame",
+                counts(passes),
+                counts(draws),
+                counts(dispatches)
+            )
+        };
+        let rows = if open {
+            let mut sorted = self.pass_count_means.clone();
+            // The busiest first: the most calls per frame.
+            sorted.sort_by(|a, b| (b.1[1] + b.1[3]).total_cmp(&(a.1[1] + a.1[3])));
+            sorted
+                .into_iter()
+                .map(|(name, m)| {
+                    let mut parts = vec![format!("{}×", counts(m[0]))];
+                    if m[1] > 0.0 {
+                        parts.push(format!("{} draws ({} inst)", counts(m[1]), counts(m[2])));
+                    }
+                    if m[3] > 0.0 {
+                        parts.push(format!(
+                            "{} dispatches ({} groups)",
+                            counts(m[3]),
+                            counts(m[4])
+                        ));
+                    }
+                    StatRow::new(name, parts.join(" · "))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        StatGroup::new(PASSES, "render passes")
+            .lane("gpu")
+            .headline(headline)
+            .rows(rows)
+    }
+
     fn renderer_group(&self) -> StatGroup {
         let headline = self.cpu.map_or("—".to_string(), per_frame);
         let mut rows = Vec::new();
@@ -1036,9 +1176,17 @@ mod tests {
         gpu: RefCell<Option<(f64, u64)>>,
         passes: RefCell<Vec<(String, f64)>>,
         scopes: RefCell<Vec<ScopeTotal>>,
+        counting: std::cell::Cell<bool>,
+        calls: RefCell<(u64, Vec<(String, PassTotals)>)>,
     }
 
     impl TimingSource for Fake {
+        fn pass_counts(&self) -> Option<(u64, Vec<(String, PassTotals)>)> {
+            Some(self.calls.borrow().clone())
+        }
+        fn set_pass_counting(&self, on: bool) {
+            self.counting.set(on);
+        }
         fn gpu_frame(&self) -> Option<(f64, u64)> {
             *self.gpu.borrow()
         }
@@ -1086,7 +1234,62 @@ mod tests {
             scopes[0].total_ms += 0.2;
             scopes[1].total_ms += 0.5;
             scopes[2].total_ms += 0.0001;
+            // Pass calls, while counting: Geometry once with 12 draws of 2
+            // instances; Opaque twice with 3 dispatches of 64 groups.
+            if self.counting.get() {
+                let mut calls = self.calls.borrow_mut();
+                if calls.1.is_empty() {
+                    calls.1 = vec![
+                        ("Geometry".into(), PassTotals::default()),
+                        ("Opaque".into(), PassTotals::default()),
+                    ];
+                }
+                calls.0 += 1;
+                let g = &mut calls.1[0].1;
+                g.passes += 1;
+                g.draws += 12;
+                g.instances += 24;
+                let o = &mut calls.1[1].1;
+                o.passes += 2;
+                o.dispatches += 3;
+                o.workgroups += 192;
+            }
         }
+    }
+
+    #[test]
+    fn passes_group_counts_per_frame_only_while_open() {
+        let mut stats = StatsCollector::new(config());
+        stats.set_view(true, vec!["gpu".into()]);
+        let fake = Fake::default();
+        let t = live(&mut stats, &fake);
+        refresh(&mut stats);
+        let (windows, t) = run(&mut stats, &fake, t, 60, false);
+        let report = stats.report(&windows[0], vec![]);
+        assert!(!fake.counting.get(), "closed: not counting");
+        assert_eq!(report.passes.headline, "open to count");
+        assert!(report.passes.rows.is_empty());
+
+        stats.set_view(true, vec!["passes".into()]);
+        let (_, t) = run(&mut stats, &fake, t, 60, false);
+        let (windows, _) = run(&mut stats, &fake, t, 60, false);
+        assert!(fake.counting.get(), "open: counting");
+        let report = stats.report(windows.last().unwrap(), vec![]);
+        assert_eq!(
+            report.passes.headline,
+            "3 passes · 12 draws · 3 dispatches / frame"
+        );
+        assert_eq!(report.passes.rows[0].label, "Geometry");
+        assert_eq!(report.passes.rows[0].value, "1× · 12 draws (24 inst)");
+        assert_eq!(report.passes.rows[1].label, "Opaque");
+        assert_eq!(
+            report.passes.rows[1].value,
+            "2× · 3 dispatches (192 groups)"
+        );
+
+        stats.set_view(true, vec![]);
+        let (_, _) = run(&mut stats, &fake, 0.0, 2, false);
+        assert!(!fake.counting.get(), "closed again: off");
     }
 
     fn config() -> StatsConfig {

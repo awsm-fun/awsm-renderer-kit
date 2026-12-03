@@ -177,6 +177,7 @@ export function installStats({
       next.budget,
       next.display,
       next.gpu,
+      next.passes, // per-pass call counts (kit 0.1.7; absent from older workers)
       next.renderer,
       ...(next.app ?? []),
       ...appSections(next),

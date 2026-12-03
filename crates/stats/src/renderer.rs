@@ -8,7 +8,9 @@ use awsm_renderer::profiling::{
 };
 use awsm_renderer::AwsmRenderer;
 
-use crate::{FrameReport, ScopeKind, ScopeTotal, StatsCollector, StatsToPage, TimingSource};
+use crate::{
+    FrameReport, PassTotals, ScopeKind, ScopeTotal, StatsCollector, StatsToPage, TimingSource,
+};
 
 /// The renderer's logging for the stats panel: GPU timestamps at the
 /// `Frame` tier (cheap, and silently off on a device without
@@ -37,6 +39,32 @@ impl TimingSource for RendererTimings {
             .filter(|(name, _)| *name != GPU_FRAME_SCOPE)
             .map(|(name, stat)| (name.to_string(), stat.total_ms))
             .collect()
+    }
+
+    fn pass_counts(&self) -> Option<(u64, Vec<(String, PassTotals)>)> {
+        let (frames, table) = awsm_renderer::profiling::pass_counts();
+        Some((
+            frames,
+            table
+                .into_iter()
+                .map(|(name, c)| {
+                    (
+                        name,
+                        PassTotals {
+                            passes: c.passes,
+                            draws: c.draws,
+                            instances: c.instances,
+                            dispatches: c.dispatches,
+                            workgroups: c.workgroups,
+                        },
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    fn set_pass_counting(&self, on: bool) {
+        awsm_renderer::profiling::set_pass_counting(on);
     }
 
     fn cpu_scopes(&self) -> Vec<ScopeTotal> {
