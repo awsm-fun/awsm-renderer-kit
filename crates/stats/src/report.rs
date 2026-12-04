@@ -188,7 +188,11 @@ pub struct Summary {
     pub fps: Option<f64>,
     /// The render worker's CPU per frame.
     pub cpu_ms: Option<f64>,
-    /// The GPU per sampled frame.
+    /// The GPU per sampled frame, smoothed. For a governor (0.1.8): `None`
+    /// when this window brought no new GPU sample (the GPU's timestamps
+    /// came back late or not at all: the panel then shows the held value
+    /// as held, but a governor must not act on it), and while the GPU group
+    /// is expanded (its per-pass timestamps inflate the cost on some GPUs).
     pub gpu_ms: Option<f64>,
     pub page_ms: Option<f64>,
     /// Refreshes per presented frame the renderer paces at (1: every one).

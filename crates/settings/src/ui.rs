@@ -128,8 +128,15 @@ struct Inner {
     config: SettingsConfig,
     resolution: ResolutionState,
     aa: AaMode,
+    /// Where the mode came from: a default follows the display's density
+    /// when the window moves to another display.
+    aa_source: AaSource,
+    device: DeviceClass,
     /// The auto-tuner, once [`SettingsPanel::auto_tune`] turned it on.
     tuner: Option<TunePolicy>,
+    /// After a mode pick, reports wait for its pipelines (`aa-compile-done`)
+    /// until this time at the most.
+    compiling_until: Option<f64>,
     /// The mode of the latest `aa-compile-start`. A `done` says what runs
     /// only when that start was for the current pick: otherwise it answers
     /// an older one (a quick second pick between TAA presets, which raise no
@@ -179,7 +186,7 @@ impl SettingsPanel {
         };
         let size = CanvasSize::of(canvas);
         // 0.1.6's supersampling, stored on, is the user's scale now.
-        store.migrate_supersample(&policy, size.native_w * size.native_h);
+        store.migrate_supersample(&policy, size.native_w * size.native_h, size.dpr);
         let stored_scale = store.res_scale(&policy);
         let mut resolution = ResolutionState::new(
             policy,
@@ -224,7 +231,10 @@ impl SettingsPanel {
                 config,
                 resolution,
                 aa,
+                aa_source: source,
+                device,
                 tuner: None,
+                compiling_until: None,
                 started: None,
                 show_notice,
                 log,
@@ -334,21 +344,85 @@ impl SettingsPanel {
         }
         let reset_taa = {
             let mut inner = self.inner.borrow_mut();
-            let own = inner.tune_view().taa_scale;
-            let reset = inner
+            inner
                 .tuner
                 .as_mut()
-                .is_some_and(|tuner| tuner.recalibrate(now_ms()));
-            own.filter(|_| reset)
+                .is_some_and(|tuner| tuner.recalibrate(now_ms()))
         };
-        if self.tune_hooks.borrow().is_some() {
-            self.tune_log("Auto: tuning from scratch");
+        self.restart_from_default(reset_taa, "Auto: tuning from scratch");
+    }
+
+    /// The app changed what a frame costs (switched to lighter graphics,
+    /// loaded another kind of scene): the auto-tuner tunes afresh from the
+    /// default, TAA back at the mode's own scale (posted to the worker).
+    pub fn cost_changed(&self) {
+        let reset_taa = {
+            let mut inner = self.inner.borrow_mut();
+            inner
+                .tuner
+                .as_mut()
+                .is_some_and(|tuner| tuner.cost_changed(now_ms()))
+        };
+        self.restart_from_default(reset_taa, "cost changed: tuning afresh");
+    }
+
+    fn restart_from_default(&self, reset_taa: bool, line: &str) {
+        if self.tune_hooks.borrow().is_none() {
+            return;
         }
-        if let Some(scale) = reset_taa {
+        self.clear_auto_scale();
+        self.tune_log(line);
+        let own = self.inner.borrow().tune_view().taa_scale;
+        if let (true, Some(scale)) = (reset_taa, own) {
             if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
                 (hooks.post_taa_scale)(scale as f32);
             }
         }
+    }
+
+    /// A mode was picked (or followed the display): the auto-tuner starts
+    /// over from the default, and waits for the mode's pipelines.
+    fn tuner_mode_changed(&self) {
+        let tuned = {
+            let mut inner = self.inner.borrow_mut();
+            let now = now_ms();
+            let tuned = inner.tuner.as_mut().map(|tuner| tuner.mode_changed(now));
+            if tuned.is_some() {
+                inner.compiling_until = Some(now + COMPILE_WAIT_MS);
+            }
+            tuned
+        };
+        if tuned.is_some() {
+            self.clear_auto_scale();
+        }
+    }
+
+    /// Another display: a default mode follows the density (no upscaling
+    /// preset under 1.5 device pixels per CSS pixel), and the auto-tuner
+    /// starts over (another cost, maybe another GPU).
+    fn density_changed(&self) {
+        let switch = {
+            let inner = self.inner.borrow();
+            let dpr = inner.resolution.dpr();
+            let (mode, _) = inner.config.initial_aa(inner.device, dpr, None, None);
+            (inner.aa_source == AaSource::Default && mode != inner.aa).then_some(mode)
+        };
+        let Some(mode) = switch else {
+            self.cost_changed();
+            return;
+        };
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.aa = mode;
+            inner.dom.aa_select.set_value(mode.id());
+            inner.show_mode();
+        }
+        let hook = self.inner.borrow_mut().on_anti_alias.take();
+        if let Some(mut hook) = hook {
+            hook(mode);
+            self.inner.borrow_mut().on_anti_alias = Some(hook);
+        }
+        self.tuner_mode_changed();
     }
 
     /// Turns the resolution auto-tuner on ([`crate::TunePolicy`]): from the
@@ -371,8 +445,8 @@ impl SettingsPanel {
         }
     }
 
-    /// The scene is on screen (the tuner's warm-up starts; later calls are
-    /// ignored).
+    /// The scene is on screen, after start-up and after every reload (the
+    /// tuner's warm-ups start again).
     pub fn tune_ready(&self) {
         if let Some(tuner) = self.inner.borrow_mut().tuner.as_mut() {
             tuner.ready(now_ms());
@@ -392,6 +466,9 @@ impl SettingsPanel {
         }
         let outcome = {
             let mut inner = self.inner.borrow_mut();
+            if inner.compiling_until.is_some_and(|until| now_ms() < until) {
+                return;
+            }
             let may_raise = may_raise || inner.dom.settings.is_open();
             let view = inner.tune_view();
             let Some(tuner) = inner.tuner.as_mut() else {
@@ -501,7 +578,7 @@ impl SettingsPanel {
 
         let panel = self.clone();
         observe_canvas(canvas, move |size| {
-            {
+            let density = {
                 let mut inner = panel.inner.borrow_mut();
                 let before = (inner.resolution.native_pixels(), inner.resolution.dpr());
                 inner
@@ -514,30 +591,35 @@ impl SettingsPanel {
                         tuner.resized(now_ms());
                     }
                 }
-            }
+                before.1 != after.1
+            };
             panel.emit_resize();
+            if density {
+                panel.density_changed();
+            }
         });
 
         let (slider, select) = {
             let inner = self.inner.borrow();
             (inner.dom.res_slider.clone(), inner.dom.aa_select.clone())
         };
+        // Up to 100% the slider applies as it moves; above, only where it is
+        // let go (a scale above native costs the square of it: not every
+        // step of a drag to 200% should be rendered, nor stored before it is
+        // seen to run).
+        let preview = slider.clone();
+        let label = self.inner.borrow().dom.res_label.clone();
         let panel = self.clone();
         on(&slider.clone(), "input", move |_| {
-            {
-                let mut inner = panel.inner.borrow_mut();
-                let percent = slider.value().parse::<f64>().unwrap_or(f64::NAN);
-                let scale = inner.resolution.set_percent(percent);
-                inner.store.set_res_scale(scale);
-                let pixels = inner.resolution.native_pixels();
-                inner.store.set_res_pixels(pixels);
-                inner.show_scale();
-                if let Some(tuner) = inner.tuner.as_mut() {
-                    tuner.user_chose(now_ms());
-                }
+            let percent = preview.value().parse::<f64>().unwrap_or(f64::NAN);
+            if percent > 100.0 {
+                label.set_text_content(Some(&resolution_label(percent.round() as u32, false)));
+            } else {
+                panel.choose_scale();
             }
-            panel.emit_resize();
         });
+        let panel = self.clone();
+        on(&slider.clone(), "change", move |_| panel.choose_scale());
         let auto = self.inner.borrow().dom.res_auto.clone();
         let panel = self.clone();
         on(&auto, "click", move |_| {
@@ -555,6 +637,7 @@ impl SettingsPanel {
                     return;
                 }
                 inner.aa = mode;
+                inner.aa_source = AaSource::Stored;
                 inner.store.set_aa(mode);
                 inner.show_mode();
                 mode
@@ -566,17 +649,30 @@ impl SettingsPanel {
             }
             // Another cost per pixel: the auto-tuner starts over, from the
             // default (the worker builds the mode at its own render scale).
-            let tuned = {
-                let mut inner = panel.inner.borrow_mut();
-                inner
-                    .tuner
-                    .as_mut()
-                    .map(|tuner| tuner.mode_changed(now_ms()))
-            };
-            if tuned.is_some() {
-                panel.clear_auto_scale();
-            }
+            panel.tuner_mode_changed();
         });
+    }
+
+    /// The slider's value, chosen: the user's scale, stored.
+    fn choose_scale(&self) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            let percent = inner
+                .dom
+                .res_slider
+                .value()
+                .parse::<f64>()
+                .unwrap_or(f64::NAN);
+            let scale = inner.resolution.set_percent(percent);
+            inner.store.set_res_scale(scale);
+            let pixels = inner.resolution.native_pixels();
+            inner.store.set_res_pixels(pixels);
+            inner.show_scale();
+            if let Some(tuner) = inner.tuner.as_mut() {
+                tuner.user_chose(now_ms());
+            }
+        }
+        self.emit_resize();
     }
 
     pub fn open(&self) {
@@ -623,6 +719,11 @@ impl SettingsPanel {
             } => {
                 let mut inner = self.inner.borrow_mut();
                 inner.dom.compiling.close();
+                // The new mode runs: the auto-tuner's figures start now.
+                inner.compiling_until = None;
+                if let Some(tuner) = inner.tuner.as_mut() {
+                    tuner.restart(now_ms());
+                }
                 if let Some(reason) = taa_fallback {
                     inner.taa_unavailable(reason);
                 }
@@ -693,7 +794,9 @@ impl Inner {
         // The range first: a value above the old maximum would be clamped.
         self.dom.res_slider.set_max(&ceiling.to_string());
         self.dom.res_slider.set_value(&percent.to_string());
-        let auto = !self.resolution.has_user_choice();
+        // Auto while no choice of the user's is in effect (none, or one the
+        // canvas has outgrown).
+        let auto = !self.resolution.is_user();
         self.dom
             .res_label
             .set_text_content(Some(&resolution_label(percent, auto)));
@@ -741,6 +844,10 @@ pub(crate) fn resolution_label(percent: u32, auto: bool) -> String {
     let auto = if auto { "Auto · " } else { "" };
     format!("Resolution — {auto}{percent}%")
 }
+
+/// After a mode pick, reports are ignored this long at the most if no
+/// `aa-compile-done` arrives (an older worker).
+const COMPILE_WAIT_MS: f64 = 30_000.0;
 
 /// The row's tooltip (label and slider).
 const RESOLUTION_TITLE: &str = "The canvas resolution. Above 100% the canvas renders more pixels \

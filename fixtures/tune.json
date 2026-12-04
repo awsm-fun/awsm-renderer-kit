@@ -46,7 +46,10 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.1
+     }
     },
     {
      "do": "report",
@@ -56,15 +59,12 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.15
-     }
+     "mayRaise": true
     }
    ]
   },
   {
-   "name": "1536x864 1x: above native, the fixed cost learned from two points, settles; play lowers to native first; the failed scale is not raised to again",
+   "name": "1536x864 1x: above native, settles; play lowers to native first; the failed scale caps the next raise, and play reading dearer than the menu keeps the menu from raising again, after a resize too",
    "view": {
     "scale": 1,
     "minScale": 0.5,
@@ -100,7 +100,7 @@
      },
      "mayRaise": true,
      "expect": {
-      "canvas": 1.25
+      "canvas": 1.2
      }
     },
     {
@@ -161,7 +161,7 @@
       "refreshMs": 16.68
      },
      "expect": {
-      "canvas": 1.1
+      "canvas": 1.05
      }
     },
     {
@@ -191,10 +191,7 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.2
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
@@ -258,10 +255,7 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.35
-     }
+     "mayRaise": true
     }
    ]
   },
@@ -311,7 +305,7 @@
      },
      "mayRaise": true,
      "expect": {
-      "canvas": 1.3
+      "canvas": 1.25
      }
     }
    ]
@@ -383,7 +377,7 @@
      },
      "mayRaise": true,
      "expect": {
-      "canvas": 1.25
+      "canvas": 1.2
      }
     },
     {
@@ -391,111 +385,6 @@
      "now": 9000,
      "summary": {
       "gpuMs": 9.5904,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    }
-   ]
-  },
-  {
-   "name": "a raise whose first settled reading is over 86% of the budget is taken back, and not tried again",
-   "view": {
-    "scale": 1,
-    "minScale": 0.5,
-    "step": 0.05,
-    "tuneCeiling": 2,
-    "ceiling": 2,
-    "user": false,
-    "taaScale": 1,
-    "nativePixels": 1327104
-   },
-   "steps": [
-    {
-     "do": "ready",
-     "now": -6000
-    },
-    {
-     "do": "report",
-     "now": 2500,
-     "summary": {
-      "gpuMs": 9.054,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 3000,
-     "summary": {
-      "gpuMs": 8.991,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.3
-     }
-    },
-    {
-     "do": "report",
-     "now": 5500,
-     "summary": {
-      "gpuMs": 14.6877,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 6000,
-     "summary": {
-      "gpuMs": 14.5854,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.2
-     }
-    },
-    {
-     "do": "report",
-     "now": 8500,
-     "summary": {
-      "gpuMs": 12.0721,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 9000,
-     "summary": {
-      "gpuMs": 11.988,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 11500,
-     "summary": {
-      "gpuMs": 12.0721,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 12000,
-     "summary": {
-      "gpuMs": 11.988,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -580,7 +469,7 @@
       "refreshMs": 16.68
      },
      "expect": {
-      "canvas": 0.75
+      "canvas": 0.7
      }
     },
     {
@@ -673,7 +562,7 @@
      },
      "mayRaise": true,
      "expect": {
-      "canvas": 0.9
+      "canvas": 0.85
      }
     },
     {
@@ -765,7 +654,7 @@
       "refreshMs": 16.68
      },
      "expect": {
-      "canvas": 1.25
+      "canvas": 1.2
      }
     }
    ]
@@ -816,7 +705,7 @@
      "expect": {
       "advice": {
        "kind": "slow",
-       "suggested": 1.45
+       "suggested": 1.4
       }
      }
     },
@@ -881,7 +770,7 @@
      "expect": {
       "advice": {
        "kind": "sharper",
-       "suggested": 0.95
+       "suggested": 0.9
       }
      }
     },
@@ -1305,7 +1194,7 @@
       "refreshMs": 16.68
      },
      "expect": {
-      "taa": 0.9
+      "taa": 0.85
      }
     },
     {
@@ -1336,8 +1225,816 @@
      },
      "mayRaise": true,
      "expect": {
-      "canvas": 1.7
+      "canvas": 1.65
      }
+    }
+   ]
+  },
+  {
+   "name": "a GPU figure missing (no fresh sample) falls back to the frame rate: lowers while frames are missed",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 2500,
+     "summary": {
+      "gpuMs": 12.0721,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 11.988,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 45,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 45,
+      "refreshMs": 16.68
+     },
+     "expect": {
+      "taa": 0.9
+     }
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 52,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 11000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 58,
+      "refreshMs": 16.68
+     }
+    }
+   ]
+  },
+  {
+   "name": "a flat cheap load (identical readings) still raises",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 2500,
+     "summary": {
+      "gpuMs": 2.002,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 1.998,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "Auto: an unsettled reading does not use up the raise window; it closes after 15 s",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "recalibrate",
+     "now": 10000,
+     "view": {
+      "scale": 1
+     },
+     "resetTaa": false
+    },
+    {
+     "do": "report",
+     "now": 13000,
+     "summary": {
+      "gpuMs": 9.009,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 14000,
+     "summary": {
+      "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 15000,
+     "summary": {
+      "gpuMs": 8.0581,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "expect": {
+      "canvas": 1.35
+     }
+    },
+    {
+     "do": "recalibrate",
+     "now": 40000,
+     "view": {
+      "scale": 1
+     },
+     "resetTaa": false
+    },
+    {
+     "do": "report",
+     "now": 56000,
+     "summary": {
+      "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 57000,
+     "summary": {
+      "gpuMs": 8.0581,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    }
+   ]
+  },
+  {
+   "name": "a failed scale caps raises for three minutes, then is tried again",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 2500,
+     "summary": {
+      "gpuMs": 8.048,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.35
+     }
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": 16.016,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": 16.1838,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.2
+     }
+    },
+    {
+     "do": "report",
+     "now": 9500,
+     "summary": {
+      "gpuMs": 7.042,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 6.993,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 12500,
+     "summary": {
+      "gpuMs": 7.042,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 13000,
+     "summary": {
+      "gpuMs": 6.993,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 189500,
+     "summary": {
+      "gpuMs": 7.042,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.35
+     }
+    },
+    {
+     "do": "report",
+     "now": 190000,
+     "summary": {
+      "gpuMs": 6.993,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    }
+   ]
+  },
+  {
+   "name": "play read dearer than the menu: a raise on the menu leaves play room too",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 12.012,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 4000,
+     "summary": {
+      "gpuMs": 12.0879,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 6500,
+     "summary": {
+      "gpuMs": 7.042,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": 6.993,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    }
+   ]
+  },
+  {
+   "name": "no GPU timing, a capped frame rate: two lowerings gain nothing, the levers go back, no struggle",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 1,
+    "ceiling": 1,
+    "user": false,
+    "taaScale": 0.67,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 4000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     },
+     "expect": {
+      "taa": 0.6
+     }
+    },
+    {
+     "do": "report",
+     "now": 5000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 8000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     },
+     "expect": {
+      "taa": 0.5
+     }
+    },
+    {
+     "do": "report",
+     "now": 9000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 11000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     },
+     "expect": {
+      "taa": 0.67
+     }
+    },
+    {
+     "do": "report",
+     "now": 12000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 13000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 14000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 15000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 16000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 17000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    },
+    {
+     "do": "report",
+     "now": 18000,
+     "summary": {
+      "gpuMs": null,
+      "fps": 30,
+      "refreshMs": 33.3
+     }
+    }
+   ]
+  },
+  {
+   "name": "a busy GPU with frames missed lowers before the 88% line",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 13.5135,
+      "fps": 55,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 4000,
+     "summary": {
+      "gpuMs": 13.5864,
+      "fps": 55,
+      "refreshMs": 16.68
+     },
+     "expect": {
+      "taa": 0.95
+     }
+    }
+   ]
+  },
+  {
+   "name": "a raise that reads over 82% twice is taken back",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 2500,
+     "summary": {
+      "gpuMs": 8.048,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.35
+     }
+    },
+    {
+     "do": "report",
+     "now": 5500,
+     "summary": {
+      "gpuMs": 13.8829,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": 13.7862,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": 13.9139,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.25
+     }
+    }
+   ]
+  },
+  {
+   "name": "a cost change starts over: TAA back at the mode's scale, failures forgotten",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 17.017,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 4000,
+     "summary": {
+      "gpuMs": 17.1828,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "expect": {
+      "taa": 0.85
+     }
+    },
+    {
+     "do": "costChanged",
+     "now": 6000,
+     "resetTaa": true
+    },
+    {
+     "do": "report",
+     "now": 8500,
+     "summary": {
+      "gpuMs": 7.042,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 9000,
+     "summary": {
+      "gpuMs": 6.993,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.5
+     }
+    }
+   ]
+  },
+  {
+   "name": "a scene reload re-arms the warm-ups",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -6000
+    },
+    {
+     "do": "ready",
+     "now": 1000
+    },
+    {
+     "do": "report",
+     "now": 5500,
+     "summary": {
+      "gpuMs": 8.048,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 9500,
+     "summary": {
+      "gpuMs": 8.048,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.35
+     }
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
     }
    ]
   }

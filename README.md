@@ -69,12 +69,12 @@ Core:
 | `AaDefaults { desktop, coarse, software }` | default `Taa` / `Off` / `Off`; `pick(DeviceClass)` (software, then coarse, then desktop), `pick_at(DeviceClass, dpr)` (an upscaling preset as the desktop default is plain `Taa` under `UPSCALE_MIN_DPR`, 1.5: `density_default(mode, dpr)`) |
 | `DeviceClass { coarse, software }` | |
 | `SettingsConfig { modes, defaults, resolution }` | `Default` = all seven modes, the defaults above, the shared policy; `offers`, `parse`, `default_for(device, dpr)`, `initial_aa(device, dpr, stored, url) -> (AaMode, AaSource)` |
-| `ResolutionPolicy` | `min_scale` 0.5, `max_scale` 1.0 (the default's ceiling), `step` 0.05, `pixel_budget` 2.8 MP, `min_effective_dpr` 1, `coarse_start` 0.6, `software_start` `Some(0.5)`, `max_texture` 8192, `max_effective_dpr` 2.0 ([above native](#above-native)); `cap`, `ceiling(native_w, native_h, dpr, max_texture, device)`, `scale_limit`, `floor_to_step`, `auto_scale`, `default_scale(css_w, css_h, dpr, device)`, `backing_size(native_w, native_h, scale, max_texture)`, `parse_stored` / `format_stored` (`"0.80"`), `percent`, `from_percent` |
+| `ResolutionPolicy` | `min_scale` 0.5, `max_scale` 1.0 (the default's ceiling), `step` 0.05, `pixel_budget` 2.8 MP, `min_effective_dpr` 1, `coarse_start` 0.6, `software_start` `Some(0.5)`, `max_texture` 8192, `max_effective_dpr` 2.0, `max_pixels` 16 MP ([above native](#above-native)); `cap`, `ceiling(native_w, native_h, dpr, max_texture, device)`, `scale_limit`, `floor_to_step`, `auto_scale`, `default_scale(css_w, css_h, dpr, device)`, `backing_size(native_w, native_h, scale, max_texture)`, `parse_stored` / `format_stored` (`"0.80"`), `percent`, `from_percent` |
 | `ResolutionState` | the page's state: `new`, `resized`, `gpu_info`, `set_percent`, `use_auto`, `backing`, `scale`, `percent`, `is_user`, `auto_scale`, `dpr`, `cap`, `ceiling` (the slider's top), `tune_ceiling` (an auto-tuner's); for an auto-tuner `set_auto_scale`, `clear_auto_scale`, `scale_for`, `is_auto_tuned` ([below](#an-auto-tuner)) |
 | `migrate_legacy_aa(msaa, smaa)` | the Rust v1 projects' pre-0.42 `awsm_msaa` / `awsm_smaa` keys, as they migrated them |
 | `show_quality_notice(device, stored_scale, stored_aa)` | |
 | `retune_target(mode) -> RetuneLever { CanvasScale, TaaRenderScale }` | which lever an auto-tuner moves |
-| `TunePolicy` | the auto-tuner's policy, pure and clock-free: `ready`, `report(now, &TuneSummary, &TuneView, may_raise) -> TuneOutcome { canvas, taa, advice, struggling }`, `resized`, `user_chose`, `mode_changed`, `recalibrate`, `restart`; `frame_budget`, the constants (`GPU_AIM`, `GPU_OVER`, `RAISE_FIXED_SHARE`, …) ([below](#an-auto-tuner)) |
+| `TunePolicy` | the auto-tuner's policy, pure and clock-free: `ready`, `report(now, &TuneSummary, &TuneView, may_raise) -> TuneOutcome { canvas, taa, advice, struggling }`, `resized`, `user_chose`, `mode_changed`, `cost_changed`, `recalibrate`, `restart`; `frame_interval` (refreshes per frame for a pacer), `frame_budget`, the constants (`GPU_AIM`, `GPU_OVER`, `RAISE_FIXED_SHARE`, …) ([below](#an-auto-tuner)) |
 | `AaModeInfo { id, label, description, taa_scale }` | a menu entry; `taa_scale` (`taaScale`) is the mode's own TAA render scale |
 | `SettingsToPage`, `SettingsToWorker`, `SettingsOptions`, `GpuInfo`, `InitSettings`, `KIT_VERSION` | the protocol, below |
 
@@ -108,7 +108,7 @@ FullscreenHooks { key, on_change })`, `fullscreen::toggle()`,
 `.start(canvas, SettingsHooks { on_resize, on_anti_alias, open_button, extra_rows })`,
 `.backing()`, `.aa()`, `.scale()`, `.open()`, `.close()`, `.ready()`,
 `.handle(&SettingsToPage)`, `.handle_js(&JsValue) -> bool`,
-`.is_user_scale()`, `.dpr()`, `.ceiling()`, `.is_open()`, `.use_auto()` (the Auto button),
+`.is_user_scale()`, `.dpr()`, `.ceiling()`, `.is_open()`, `.use_auto()` (the Auto button), `.cost_changed()`,
 `.set_auto_scale(scale)`, `.clear_auto_scale()`, `.tune_view()`; the auto-tuner
 `.auto_tune(AutoTuneHooks { post_taa_scale, log, on_advice, on_struggling })`,
 `.tune_ready()`, `.tune(TuneSummary, may_raise)` ([An auto-tuner](#an-auto-tuner)). `SettingsUi`
@@ -129,7 +129,7 @@ Core:
 | `StatsConfig` | `renderer_label`, `page_label`, `phases`, `render_phase`, `sections: Vec<SectionSpec>`, `pacing_row`, `renderer_in_budget`, `report_span_ms` |
 | `FrameInput { t_ms, cpu_ms, late, interval, paced_skips }` | one presented frame |
 | `Window { seconds, frames, span_ms, late: LateStats }` | `LateStats::row(label)` is the shared "late frames" row |
-| `FrameReport { status, budget, display, gpu, renderer, app, page, summary }` | `groups()` in display order; `summary` has the raw `refresh_ms`, `fps`, `cpu_ms`, `gpu_ms`, `page_ms`, `frame_interval` for a governor |
+| `FrameReport { status, budget, display, gpu, renderer, app, page, summary }` | `groups()` in display order; `summary` has the raw `refresh_ms`, `fps`, `cpu_ms`, `gpu_ms`, `page_ms`, `frame_interval` for a governor (`gpu_ms` only for a window with a fresh GPU sample and the GPU group collapsed, 0.1.8) |
 | `StatGroup` (= `AppSection`) | `id`, `label`, `lane`, `headline`, `bad`, `rows`, `budget_ms` (joins the frame budget), `budget_label` (the lane's label when not the group's, e.g. one lane for a thread two sections share); builder methods |
 | `StatRow` | `label`, `value` (the display string), `depth`, `bad`, `lane` + `share` (a budget bar) |
 | `TimingSource` | the renderer's running totals (`()` = none) |
@@ -165,6 +165,7 @@ import { Tuner } from './kit/tune.js';
 const tuner = new Tuner({ settings, post, log, onAdvice, onStruggling });   // attaches to settings
 tuner.ready();                        // the scene is on screen
 tuner.report(statsMessage, mayRaise); // each `stats` report (mayRaise defaults to true)
+tuner.costChanged();                  // the app changed what a frame costs
 
 const stats = installStats({ prefix, panel, button, post, onHelp, pagePart, appSections, sectionRows, shown });
 stats.handleMessage(msg);      // → true for `stats`
@@ -178,7 +179,7 @@ installFullscreen({ button, key: 'KeyF', onChange(active) {} });
 `settings.js` also exports the policy functions (`ResolutionState`,
 `autoScale`, `defaultScale`, `backingSize`, `scaleCeiling`, `initialAa`,
 `pickDefaultAt`, …) and `SETTINGS_UI`, the default words; `tune.js` exports
-`TunePolicy` (the crate's twin), `frameBudget` and the constants. `kit-web.js` exports `KIT_VERSION`;
+`TunePolicy` (the crate's twin), `frameInterval`, `frameBudget` and the constants. `kit-web.js` exports `KIT_VERSION`;
 `Settings` warns in the console when the worker's `kitVersion` (in
 `settings-options`) differs, i.e. when the crates' tag and the synced JS
 are out of step.
@@ -450,52 +451,87 @@ in `js/tune.js`, `SettingsPanel::auto_tune` in the crate.
 that fits.** From each stats report (`summary`: `gpuMs`, `fps`, `refreshMs`;
 reports with a `status` are skipped):
 
-- **Budget**: one refresh, two on a display of 110 Hz or more (an app halves
-  its frame rate there rather than miss refreshes); a refresh slower than
-  60 Hz is never believed (a GPU that cannot keep up holds the page's own
-  frames back too: a phone at 25 fps measures 25 Hz).
-- **Lower** after two reports over 92% of the budget, to 80% of it, as if
-  the cost went with the pixel count (it does not quite, so it errs low).
-  Without GPU timing: two reports under 85% of the frame rate, 10% lower.
+- **Budget**: the frame interval of the slowest rate at or above 60 fps that
+  divides the refresh (`frame_interval` / `frameInterval`: 60 Hz 16.7 ms,
+  75 Hz 13.3, 110 Hz 9.1, 120 Hz 16.7, 144 Hz 13.9, 240 Hz 16.7, 360 Hz
+  16.7). A frame pacer should present at that same interval: use the kit's
+  helper rather than a threshold of its own. A refresh slower than 60 Hz is
+  never believed (a GPU that cannot keep up holds the page's own frames back
+  too: a phone at 25 fps measures 25 Hz).
+- **The GPU figure** is `summary.gpuMs`, which awsm-renderer-stats 0.1.8
+  gives only for a window with a fresh GPU sample, and not while the stats
+  panel's GPU group is open (its per-pass timestamps inflate the cost on
+  some GPUs); the panel shows a held figure as "(held)". Without it the
+  tuner goes by the frame rate.
+- **Lower** after two reports over 88% of the budget, or over 75% with the
+  frame rate under 95% of its target (a one-second mean near the budget
+  hides the frames over it), to 75%, as if the cost went with the pixel
+  count (it does not quite, so it errs low). Without a GPU figure: two
+  reports under 85% of the frame rate, 10% lower.
+- **A capped frame rate is not the GPU's.** If lowering on the frame rate
+  twice gains no frame rate (a 30 fps cap, a 50 Hz display, a throttled
+  page), the levers go back, and the frame rate alone moves nothing more and
+  counts toward no last resort, until the canvas size, the mode or the cost
+  changes.
 - **Raise** when the cost at the raised scale, predicted with a fixed share
-  of the frame that does not depend on the pixels, stays within 80%; only
-  for a gain worth a resize (10%, or two steps if less); only at a good
-  moment (`mayRaise` / `may_raise`, e.g. between rounds or on a title
-  screen; the Settings modal open counts as one), because a canvas resize
+  of the frame that does not depend on the pixels, stays within 75%; at a
+  good moment, within 75% of play's cost too (the tuner keeps the latest
+  settled reading at a good moment and at another, and carries how much
+  dearer play reads); only for a gain worth a resize (10%, or two steps if
+  less); only on a settled reading (within 2% of the report before: the
+  GPU figure is smoothed, EMA 0.35 a window, so after a resize it lags);
+  never in the first 8 s after `ready`; only at a good moment (`mayRaise` /
+  `may_raise`, e.g. between rounds or on a title screen; the Settings modal
+  open counts as one; and for 15 s after Auto), because a canvas resize
   hitches and resets TAA's history. The fixed share is learned from the
-  reports either side of a canvas move (same TAA scale, same kind of moment,
-  within 30 s), else 40% (measured: Dreidel Derby, M1 Max, 1536x864). A
-  scale that went over budget is not raised to again until the canvas size,
-  the mode or the Auto button starts over, so it cannot oscillate. (Not "only
-  under 62%": a ~1x title at 10.66 ms of a 16.68 ms budget never raised that
-  way, though 140% fit.)
+  report at a canvas move and the first settled one after it (same TAA
+  scale, same kind of moment, within 30 s), else 40% (measured: Dreidel
+  Derby, M1 Max, 1536x864), and taken as at most 60%. (Not "only under
+  62%": a ~1x title at 10.66 ms of a 16.68 ms budget never raised that way,
+  though 135% fits.)
+- **No oscillation**: a scale that went over budget caps raises for 3
+  minutes at `failed × sqrt(0.75 / 0.88)`; two settled readings over 82%
+  after a raise take it back, and it counts as failed.
 - **Levers**, under a TAA mode: a canvas above native comes down to native
   first; then TAA's internal render scale, from the mode's own down to 50%
   (`taa-scale` → `apply_taa_scale`: no compile, history kept); then the
   canvas below native. Raising reverses that. So the canvas is never
   stretched below native while TAA still has a lever. Without TAA the
   canvas is the only lever.
-- **Steps**: the first move after start (and after Auto or a mode change)
-  goes straight to where the figures point; later ones move at most 15%.
-  Nothing is judged for 2.5 s after `ready`, nor for 3 s after a change, nor
-  while the page is hidden.
+- **Steps**: the first move after start (and after Auto, a mode or a cost
+  change) goes straight to where the figures point; later ones move at most
+  15%. Nothing is judged for 2.5 s after `ready` (every scene load: call it
+  again), nor for 3 s after a change, nor while the page is hidden, nor
+  between an anti-aliasing pick and its `aa-compile-done`.
 - **The user's choice is never moved** (below). If the figures say it is
-  well off (over 92%; or under 62% with 15% more scale to gain, at a good
+  well off (over 88%; or under 62% with 15% more scale to gain, at a good
   moment), `onAdvice({ kind: 'slow' | 'sharper', scale, suggested })` hears
   it after three such reports, once per choice: offer `settings.useAuto()`.
 - **The last resort**: every lever at its floor (canvas and TAA at 50%) and
   the frame still missing the budget for 8 reports in a row:
   `onStruggling({ gpuMs, fps, budget })`, once (Dreidel Derby switches to
-  Lite graphics).
+  Lite graphics). An app that changes what a frame costs (lighter graphics,
+  another kind of scene) calls `tuner.costChanged()` /
+  `SettingsPanel::cost_changed()`: the model and the failed scales are
+  forgotten, the canvas goes back to the default and TAA to the mode's own
+  scale (posted to the worker), and tuning starts afresh.
+- **Another display** (a window dragged between a Retina and a 1x screen):
+  a default anti-aliasing mode follows the density (an upscaling preset
+  under 1.5 becomes plain TAA, and back), and the tuner starts over. A
+  stored or `?aa=` mode is kept.
+
+Simulated with the measured Dreidel Derby model (1536x864 at 1x: ~6 ms fixed
++ ~2.85 ms per megapixel on the title, play ~15% cheaper): it settles at 135%,
+12.9 ms on the title (77% of 16.7) and 11.0 ms in play, no second over budget.
 
 Wiring, JS page (the Settings tell the tuner about resizes, slider moves,
-mode changes and Auto themselves):
+mode changes, compiles, the display and Auto themselves):
 
 ```js
 const tuner = new Tuner({ settings, post: (msg) => worker.postMessage(msg), onAdvice, onStruggling });
 // the worker's messages:
 if (stats.handleMessage(msg)) tuner.report(msg, mayRaise);   // mayRaise: default true
-// the scene is on screen:
+// the scene is on screen (after every load):
 tuner.ready();
 ```
 
@@ -514,6 +550,16 @@ An app with a tuner of its own can still drive the levers directly:
 `tune_ceiling`, remembered as canvas pixels across resizes, forgotten on a
 new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
 
+### Known limits
+
+- The cost model is two numbers (a fixed share and a per-pixel cost); a
+  scene whose cost is not like that (a sudden effect) is caught by the
+  lowering rules, not predicted.
+- The busy/quiet ratio needs a settled reading of each kind within 5
+  minutes; the first raise of a session cannot know play's cost.
+- A GPU shared with another heavy tab or app reads as a dearer scene: the
+  tuner lowers, and raises again 3 minutes after the last failure.
+
 ## The default resolution and the user's choice
 
 - The default is the policy's (the pixel budget, the device class), worked
@@ -521,10 +567,12 @@ new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
   from there.
 - Settings marks it with the Auto button pressed, and the label says what
   it is: "Resolution — Auto · 140%" (the row's tooltip says what above 100%
-  means). Dragging the slider
-  makes it the user's: stored (`res_scale`) with the canvas's native pixels
-  at that moment (`res_pixels`), and no auto-tuner moves it ("Resolution —
-  140%").
+  means). Moving the slider makes it the user's: stored (`res_scale`) with
+  the canvas's native pixels at that moment (`res_pixels`), and no
+  auto-tuner moves it ("Resolution — 140%"). Up to 100% it applies as it
+  moves; above, only where it is let go (`change`), so a drag to 200% does
+  not render every step on the way nor store a scale before it is seen to
+  run.
 - **The choice holds near the size it was made at:** while the canvas has at
   most `USER_SCALE_GROWTH` (1.25) times those pixels. A smaller canvas is
   cheaper, so it always holds. On a much bigger one (fullscreen, a larger
@@ -553,7 +601,9 @@ native and the browser scales it down.
 
 - **The range** is `min_scale ..= ceiling`: enough for `max_effective_dpr`
   (2) device pixels per CSS pixel, rounded down to the step, within
-  `max_texture` on the longer side, never below `max_scale`: 200% at a ratio
+  `max_texture` on the longer side and `max_pixels` (16 million) in all,
+  never below `max_scale` (a 1x 2560x1440 screen reaches 200%, a 1x 4K
+  screen 135%): 200% at a ratio
   of 1, 160% at 1.25, 130% at 1.5, 100% at 2 and above (dense displays are
   unchanged). A touch device or a software GPU gets no room above native.
   The slider's maximum follows it (it changes with the display).
@@ -565,7 +615,8 @@ native and the browser scales it down.
 - It costs about the scale squared in GPU time (Dreidel Derby on an M1 Max,
   1536x864: 100% 8.1 ms, 140% 11.4, 150% 12.6, 200% 22).
 - A stored 0.1.6 `ss` amount becomes the user's scale (`res_scale`, with this
-  canvas's `res_pixels`) once, and `ss` / `ss_amount` go.
+  canvas's `res_pixels`) once, and `ss` / `ss_amount` go; on a display with
+  no room above native (2x and up) it is only dropped.
 
 ## TAA and the resolution setting
 

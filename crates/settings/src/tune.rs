@@ -11,31 +11,45 @@
 //! so, and raises only when a model of the cost says the raised picture
 //! still fits, at a moment the app says a hitch is fine.
 //!
-//! - **The budget** is one refresh, or two on a display of 110 Hz or more,
-//!   where an app halves its frame rate rather than miss refreshes
-//!   ([`FAST_DISPLAY_MS`]). A refresh slower than 60 Hz is never believed:
+//! - **The budget** is the frame interval of the slowest rate at or above
+//!   60 fps that divides the refresh ([`frame_interval`]: 60 Hz 16.7 ms,
+//!   120 Hz 16.7, 144 Hz 13.9, 110 Hz 9.1, 240 Hz 16.7), which is what a frame
+//!   pacer should present at. A refresh slower than 60 Hz is never believed:
 //!   a GPU that cannot keep up holds the page's own frames back too (Safari
 //!   and Chrome on phones both do), so a phone drawing 25 fps measures its
 //!   display as 25 Hz and would meet that "budget".
-//! - **Lower** after two reports in a row over [`GPU_OVER`] of the budget
-//!   (one is a hitch), to [`GPU_AIM`] of it, as if the cost went with the
-//!   pixel count (it does not quite, so this errs low).
+//! - **Lower** after two reports over [`GPU_OVER`] of the budget, or over
+//!   [`GPU_AIM`] with the frame rate under [`FPS_MISS_SHARE`] of its target
+//!   (a one-second mean near the budget hides the frames over it), to
+//!   [`GPU_AIM`], as if the cost went with the pixel count (it does not
+//!   quite, so this errs low). The GPU time is `None` for a report without a
+//!   fresh GPU sample (awsm-renderer-stats 0.1.8): then only the frame rate
+//!   counts, under [`NO_TIMING_FPS_SHARE`] of its target.
+//! - **A capped frame rate is not the GPU's.** If lowering on the frame rate
+//!   twice gains no frame rate (a throttled or background-limited page, a
+//!   50 Hz display, a 30 fps cap), the levers go back and the frame rate
+//!   alone moves nothing more, nor counts toward the last resort, until the
+//!   canvas size, the mode or the cost changes.
 //! - **Raise** when the cost at the raised scale, predicted with a fixed
 //!   share of the frame that does not depend on the pixel count (shadows,
-//!   culling, the fixed passes), stays within [`GPU_AIM`]; only for a gain
-//!   worth a canvas resize (about [`RAISE_MIN_GAIN`]); only when the app
-//!   says it is a good moment (`may_raise`: between rounds, a title screen,
-//!   the Settings open), because a canvas resize hitches and resets TAA's
-//!   history. It raises only on a settled reading (within [`SETTLE_SHARE`]
-//!   of the report before: the stats smooth the GPU time, so for a few
-//!   seconds after a resize it still carries the old cost). The fixed share
-//!   is learned from two measured (pixels, ms) points: the report that moved
-//!   the canvas and the first settled one after it,
-//!   at the same TAA scale and the same kind of moment (`may_raise`, so a
-//!   title screen is not compared with play), recent; else
-//!   [`RAISE_FIXED_SHARE`]. A scale that went over budget is not raised to
-//!   again until the canvas size, the mode or the Auto button starts over,
-//!   so it cannot oscillate.
+//!   culling, the fixed passes), stays within [`GPU_AIM`]; at a good moment
+//!   also within [`GPU_AIM`] of the dearer moments' cost (play read dearer
+//!   than the menu: [`TunePolicy`] keeps the latest settled reading of
+//!   each); only for a gain worth a canvas resize (about [`RAISE_MIN_GAIN`]);
+//!   only on a settled reading (within [`SETTLE_SHARE`] of the report
+//!   before: the stats smooth the GPU time, so after a resize it lags); never
+//!   in the first [`RAISE_WARMUP_MS`] of a scene; only when the app says it
+//!   is a good moment (`may_raise`: between rounds, a title screen, the
+//!   Settings open; and for [`RAISE_NOW_MS`] after Auto), because a canvas
+//!   resize hitches and resets TAA's history. The fixed share is learned from
+//!   the report that moved the canvas and the first settled one after it, at
+//!   the same TAA scale and the same kind of moment, recent; else
+//!   [`RAISE_FIXED_SHARE`].
+//! - **No oscillation.** A scale that went over budget caps raises for
+//!   [`FAILED_TTL_MS`] (a spike passes; a scale that fails again is caught
+//!   again) at `failed × sqrt(GPU_AIM / GPU_OVER)`, on the grid. A raise is
+//!   checked: two settled readings over [`RAISE_CHECK`] take it back, and it
+//!   counts as failed.
 //! - **The levers**, under a TAA mode: a canvas above native comes down to
 //!   native first (that extra is the luxury); then TAA's internal render
 //!   scale, from the mode's own down to [`TAA_MIN_SCALE`] (no compile, no
@@ -43,14 +57,9 @@
 //!   the reverse order. So the canvas is never stretched below native while
 //!   TAA still has a lever of its own. Without TAA the canvas is the only
 //!   lever.
-//! - The first move after start (and after Auto, or a mode change) goes
-//!   straight to where the figures point; later ones move at most
-//!   [`TUNE_MAX_STEP`]. A raise is checked: if the first settled reading
-//!   after it is over [`RAISE_CHECK`] of the budget (the prediction was
-//!   off), it is taken back, and that scale counts as failed. Nothing is
-//!   raised for [`RAISE_WARMUP_MS`] after the scene is on screen (its first
-//!   seconds cost less than it will), and nothing is judged for
-//!   [`TUNE_WARMUP_MS`] after the
+//! - The first move after start (and after Auto, a mode or a cost change)
+//!   goes straight to where the figures point; later ones move at most
+//!   [`TUNE_MAX_STEP`]. Nothing is judged for [`TUNE_WARMUP_MS`] after the
 //!   scene is on screen, nor for [`TUNE_GAP_MS`] after a change.
 //! - **A user's resolution is never moved.** If the figures say it is well
 //!   off (too heavy, or with room for a much sharper picture), the outcome
@@ -58,26 +67,30 @@
 //! - **The last resort**: every lever at its floor and the frame still
 //!   missing the budget for [`STRUGGLE_REPORTS`] reports in a row: the
 //!   outcome carries [`Struggle`], once (an app may switch to lighter
-//!   graphics).
+//!   graphics, then call the adapter's "cost changed").
 
 use serde::{Deserialize, Serialize};
 
-/// A refresh period (ms) under this is a fast display (110 Hz or more): the
-/// budget is two refreshes there.
-pub const FAST_DISPLAY_MS: f64 = 9.1;
-/// The refresh period assumed until one is measured, and the longest one
-/// believed (60 Hz; see the module docs).
+/// The longest refresh period believed, and the one assumed until one is
+/// measured (60 Hz; see the module docs).
 pub const SLOWEST_REFRESH_MS: f64 = 1000.0 / 60.0;
 /// Over this share of the budget, two reports in a row: lower.
-pub const GPU_OVER: f64 = 0.92;
+pub const GPU_OVER: f64 = 0.88;
 /// Where a move aims: this share of the budget.
-pub const GPU_AIM: f64 = 0.8;
+pub const GPU_AIM: f64 = 0.75;
 /// Under this share, a user's resolution may get "sharper" advice.
 pub const GPU_UNDER: f64 = 0.62;
-/// Without GPU timing: a frame rate under this share of the display's is over
+/// Two settled readings over this share after a raise take it back.
+pub const RAISE_CHECK: f64 = 0.82;
+/// Over [`GPU_AIM`] with the frame rate under this share of its target, two
+/// reports in a row: lower (frames are being missed).
+pub const FPS_MISS_SHARE: f64 = 0.95;
+/// Without a GPU figure: a frame rate under this share of its target is over
 /// budget (lowered by [`NO_TIMING_FACTOR`]).
 pub const NO_TIMING_FPS_SHARE: f64 = 0.85;
 pub const NO_TIMING_FACTOR: f64 = 0.9;
+/// A lowering on the frame rate gained frame rate if it rose by this factor.
+pub const RATE_CAP_GAIN: f64 = 1.03;
 /// The most one move changes a scale, after the first.
 pub const TUNE_MAX_STEP: f64 = 0.15;
 /// After a change: let the figures settle (ms).
@@ -89,17 +102,15 @@ pub const TUNE_WARMUP_MS: f64 = 2500.0;
 /// five seconds in, 9.5–10.7 settled; raised on the early reading, 145%
 /// ended at 14–15 ms).
 pub const RAISE_WARMUP_MS: f64 = 8000.0;
-/// A raise whose first settled reading is over this share of the budget is
-/// taken back (between [`GPU_AIM`] and [`GPU_OVER`]: a prediction that was
-/// off leaves too little headroom, though no frame is missed yet).
-pub const RAISE_CHECK: f64 = 0.86;
+/// After Auto, raising needs no good moment for this long (ms).
+pub const RAISE_NOW_MS: f64 = 15_000.0;
+/// A scale that went over budget caps raises for this long (ms).
+pub const FAILED_TTL_MS: f64 = 180_000.0;
 /// TAA's lowest render scale.
 pub const TAA_MIN_SCALE: f64 = 0.5;
 /// The share of the frame's GPU time taken as not depending on the pixel
 /// count, until two measurements say better. Measured on an M1 Max at
-/// 1536x864 (Dreidel Derby, 2026-12-04): 9.8 ms at 100%, 14.5 ms at 150%,
-/// about 6 ms fixed. Too high a guess overshoots and is corrected downward;
-/// too low stops short of the budget.
+/// 1536x864 (Dreidel Derby, 2026-12-04): about 6 ms fixed of 9–10.
 pub const RAISE_FIXED_SHARE: f64 = 0.4;
 /// A canvas raise must gain at least this share of the scale (or two steps,
 /// if that is less): a resize hitches, a small gain is not worth it.
@@ -117,33 +128,46 @@ pub const LEARN_WINDOW_MS: f64 = 30_000.0;
 pub const LEARN_MIN_SPREAD: f64 = 0.1;
 /// ... and it is taken as at most this (a share too high raises too far; a
 /// reading still settling teaches one: on an M1 Max the real share was about
-/// 0.5–0.6).
+/// 0.4–0.6).
 pub const LEARN_MAX_SHARE: f64 = 0.6;
+/// How much dearer play reads than a good moment is believed for this long
+/// (ms), and at most this ratio.
+pub const MOMENT_WINDOW_MS: f64 = 300_000.0;
+pub const MOMENT_MAX_RATIO: f64 = 3.0;
 /// Advice on a user's resolution: the same reading this many reports in a
 /// row, and for "sharper", at least [`ADVICE_GAP`] more scale to gain.
 pub const ADVICE_REPORTS: u32 = 3;
 pub const ADVICE_GAP: f64 = 0.15;
 /// The last resort: this many reports in a row at the floor, missing the
-/// budget. Missing it: without GPU timing, the frame rate under
-/// [`STRUGGLE_FPS_SHARE`] of the display's; with it, the GPU over the budget
-/// AND the frame rate under [`STRUGGLE_FPS_SHARE_TIMED`] (GPU timing alone
-/// can be noisy).
+/// budget. Missing it: without a GPU figure, the frame rate under
+/// [`STRUGGLE_FPS_SHARE`] of its target (not once it is known to be capped
+/// by something else); with it, the GPU over the budget AND the frame rate
+/// under [`STRUGGLE_FPS_SHARE_TIMED`] (GPU timing alone can be noisy).
 pub const STRUGGLE_REPORTS: u32 = 8;
 pub const STRUGGLE_FPS_SHARE: f64 = 0.8;
 pub const STRUGGLE_FPS_SHARE_TIMED: f64 = 0.92;
 
-/// The frame budget (ms) for a measured refresh period (`None`: not measured
-/// yet): one refresh, two on a fast display, never more than 60 Hz's.
-pub fn frame_budget(refresh_ms: Option<f64>) -> f64 {
-    let refresh = refresh_ms
+/// A measured refresh period, as believed: at most [`SLOWEST_REFRESH_MS`].
+fn believed(refresh_ms: Option<f64>) -> f64 {
+    refresh_ms
         .filter(|ms| ms.is_finite() && *ms > 0.0)
         .unwrap_or(SLOWEST_REFRESH_MS)
-        .min(SLOWEST_REFRESH_MS);
-    if refresh < FAST_DISPLAY_MS {
-        refresh * 2.0
-    } else {
-        refresh
-    }
+        .min(SLOWEST_REFRESH_MS)
+}
+
+/// Refreshes per frame for a measured refresh period (`None`: not measured
+/// yet): the slowest rate at or above 60 fps that divides the refresh (1 at
+/// 60–119 Hz, 2 at 120–179 Hz, 4 at 240 Hz, 6 at 360 Hz). A frame pacer
+/// should present at this interval, and the budget is that many refreshes.
+pub fn frame_interval(refresh_ms: Option<f64>) -> u32 {
+    let refresh = believed(refresh_ms);
+    ((SLOWEST_REFRESH_MS / refresh + 0.02).floor() as u32).max(1)
+}
+
+/// The frame budget (ms) for a measured refresh period:
+/// [`frame_interval`] refreshes.
+pub fn frame_budget(refresh_ms: Option<f64>) -> f64 {
+    believed(refresh_ms) * f64::from(frame_interval(refresh_ms))
 }
 
 /// The figures of one stats report (`FrameReport::summary` of
@@ -151,7 +175,8 @@ pub fn frame_budget(refresh_ms: Option<f64>) -> f64 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TuneSummary {
-    /// GPU time per frame; `None` without timestamp queries.
+    /// GPU time per frame; `None` without timestamp queries, or for a report
+    /// without a fresh GPU sample.
     #[serde(default)]
     pub gpu_ms: Option<f64>,
     #[serde(default)]
@@ -237,6 +262,24 @@ struct Sample {
     ms: f64,
 }
 
+/// A scale that went over budget, and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Failed {
+    scale: f64,
+    at: f64,
+}
+
+/// Lowering on the frame rate, until it shows it helps: where the levers
+/// were, and the frame rate at the last such lowering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Probe {
+    canvas: f64,
+    taa: Option<f64>,
+    fps: Option<f64>,
+    misses: u32,
+    pending: bool,
+}
+
 /// The tuner's state (see the module docs). `Default` is a fresh one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TunePolicy {
@@ -249,21 +292,24 @@ pub struct TunePolicy {
     taa_scale: Option<f64>,
     /// The first move is made (unbounded; later ones are stepped).
     calibrated: bool,
-    /// After Auto: the next judgement may raise whatever the moment.
-    raise_now: bool,
-    /// A raise was made: its first settled reading checks it
-    /// ([`RAISE_CHECK`]).
-    checking: bool,
+    /// After Auto: raising needs no good moment until then.
+    raise_until: Option<f64>,
+    /// A raise awaits its check: settled readings over [`RAISE_CHECK`] so far.
+    checking: Option<u32>,
     /// The GPU time of the report before (for [`SETTLE_SHARE`]).
     last_gpu: Option<f64>,
-    /// The lowest canvas / TAA scale that went over budget: not raised to
-    /// again (until a resize, a mode change or Auto).
-    failed_canvas: Option<f64>,
-    failed_taa: Option<f64>,
-    /// The measurement at the last canvas move, until the next report.
+    failed_canvas: Option<Failed>,
+    failed_taa: Option<Failed>,
+    /// The measurement at the last canvas move, until the next settled one.
     moved_at: Option<Sample>,
     /// Before and after a canvas move: the line the fixed share comes from.
     pair: Option<(Sample, Sample)>,
+    /// The latest settled reading at a good moment, and at another (play).
+    quiet_ref: Option<Sample>,
+    busy_ref: Option<Sample>,
+    probe: Option<Probe>,
+    /// The frame rate is capped by something else (see the module docs).
+    rate_capped: bool,
     struggle_count: u32,
     struggled: bool,
     /// The same reading, reports in a row.
@@ -278,15 +324,37 @@ fn on_grid(scale: f64, step: f64) -> f64 {
     (scale * steps + 1e-9).floor() / steps
 }
 
+/// A failed scale, while it is remembered.
+fn live(failed: Option<Failed>, now: f64) -> Option<f64> {
+    failed
+        .filter(|f| now - f.at <= FAILED_TTL_MS)
+        .map(|f| f.scale)
+}
+
+/// `scale` failed at `now` (the lower of it and a live earlier failure).
+fn fail(failed: Option<Failed>, scale: f64, now: f64) -> Option<Failed> {
+    let scale = live(failed, now).map_or(scale, |f| f.min(scale));
+    Some(Failed { scale, at: now })
+}
+
+/// Not back up to a failed scale: under it by the room between the aim and
+/// the lowering line.
+fn cap(failed: Option<Failed>, now: f64, step: f64) -> f64 {
+    live(failed, now).map_or(f64::INFINITY, |f| {
+        on_grid(f * (GPU_AIM / GPU_OVER).sqrt(), step)
+    })
+}
+
 impl TunePolicy {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The scene is on screen (again after every reload; only the first
-    /// counts).
+    /// The scene is on screen, after start-up and after every reload: the
+    /// warm-ups start again.
     pub fn ready(&mut self, now: f64) {
-        self.ready_at.get_or_insert(now);
+        self.ready_at = Some(now);
+        self.restart(now);
     }
 
     /// The TAA render scale the tuner has asked for; `None`: the mode's own.
@@ -294,12 +362,14 @@ impl TunePolicy {
         self.taa_scale
     }
 
-    /// Judge afresh from `now` on (the page became visible again).
+    /// Judge afresh from `now` on (the page became visible again, a mode's
+    /// pipelines are compiled).
     pub fn restart(&mut self, now: f64) {
         self.struggle_count = 0;
         self.over_count = 0;
         self.advice = None;
         self.last_gpu = None;
+        self.probe = None;
         self.tuned_at = now;
     }
 
@@ -310,6 +380,7 @@ impl TunePolicy {
         self.advised = false;
         self.failed_canvas = None;
         self.failed_taa = None;
+        self.rate_capped = false;
         self.restart(now);
     }
 
@@ -321,27 +392,37 @@ impl TunePolicy {
 
     /// Another anti-aliasing mode: another cost per pixel. Tune afresh (the
     /// app clears the auto scale; the worker builds the new mode at its own
-    /// render scale).
+    /// render scale). Call [`Self::restart`] again when its pipelines are
+    /// compiled.
     pub fn mode_changed(&mut self, now: f64) {
         self.taa_scale = None;
         self.calibrated = false;
-        self.checking = false;
         self.advised = false;
+        self.checking = None;
         self.failed_canvas = None;
         self.failed_taa = None;
         self.moved_at = None;
         self.pair = None;
+        self.quiet_ref = None;
+        self.busy_ref = None;
+        self.rate_capped = false;
         self.restart(now);
     }
 
-    /// The Auto button: tune from scratch (the app has gone back to the
-    /// default scale), and the next judgement may raise at once (the user
-    /// asked). Returns whether the TAA render scale was the tuner's: then
-    /// post the mode's own again.
-    pub fn recalibrate(&mut self, now: f64) -> bool {
+    /// The app changed what a frame costs (lighter graphics, another kind of
+    /// scene): tune afresh from the default. Returns whether the TAA render
+    /// scale was the tuner's: then post the mode's own again.
+    pub fn cost_changed(&mut self, now: f64) -> bool {
         let had_taa = self.taa_scale.is_some();
         self.mode_changed(now);
-        self.raise_now = true;
+        had_taa
+    }
+
+    /// The Auto button: [`Self::cost_changed`], and raising needs no good
+    /// moment for [`RAISE_NOW_MS`] (the user asked).
+    pub fn recalibrate(&mut self, now: f64) -> bool {
+        let had_taa = self.cost_changed(now);
+        self.raise_until = Some(now + RAISE_NOW_MS);
         had_taa
     }
 
@@ -361,25 +442,50 @@ impl TunePolicy {
         if now - ready_at < TUNE_WARMUP_MS {
             return out;
         }
-        // The same GPU time to the bit is no new measurement: the stats keep
-        // the last one through windows without a GPU sample (after a resize).
-        let stale = summary.gpu_ms.is_some() && summary.gpu_ms == self.last_gpu;
-        let settled = match (summary.gpu_ms, self.last_gpu) {
-            (Some(gpu), Some(last)) => !stale && (gpu - last).abs() <= SETTLE_SHARE * gpu,
+        let (gpu, fps) = (summary.gpu_ms, summary.fps);
+        let settled = match (gpu, self.last_gpu) {
+            (Some(gpu), Some(last)) => (gpu - last).abs() <= SETTLE_SHARE * gpu,
             _ => false,
         };
-        self.last_gpu = summary.gpu_ms;
-        if now - self.tuned_at < TUNE_GAP_MS || stale {
+        self.last_gpu = gpu;
+        if now - self.tuned_at < TUNE_GAP_MS {
             return out;
         }
         let budget = frame_budget(summary.refresh_ms);
+        let target = 1000.0 / budget;
         let taa = view.taa_scale.map(|own| self.taa_scale.unwrap_or(own));
         out.struggling = self.judge_struggle(summary, budget, view, taa);
         if view.user {
             out.advice = self.advise(summary, budget, view, may_raise);
             return out;
         }
-        let sample = summary.gpu_ms.filter(|_| settled).map(|ms| Sample {
+        // A lowering on the frame rate that gained none, twice: something
+        // else caps the rate. The levers go back.
+        if let Some(mut probe) = self.probe.filter(|p| p.pending) {
+            probe.pending = false;
+            let gained = matches!((fps, probe.fps), (Some(now_fps), Some(was)) if now_fps > was * RATE_CAP_GAIN);
+            if gained {
+                self.probe = None;
+            } else {
+                probe.misses += 1;
+                self.probe = Some(probe);
+                if probe.misses >= 2 {
+                    self.probe = None;
+                    self.rate_capped = true;
+                    if (view.scale - probe.canvas).abs() >= 0.01 {
+                        self.move_canvas(probe.canvas, now, &mut out);
+                    }
+                    if let (Some(was), Some(current)) = (probe.taa, taa) {
+                        if (current - was).abs() >= 0.01 {
+                            self.move_taa(was, now, &mut out);
+                        }
+                    }
+                    return out;
+                }
+            }
+        }
+        let raise_ok = may_raise || self.raise_until.is_some_and(|until| now <= until);
+        let sample = gpu.filter(|_| settled).map(|ms| Sample {
             at: now,
             pixels: view.native_pixels * view.scale * view.scale,
             taa,
@@ -387,40 +493,74 @@ impl TunePolicy {
             ms,
         });
         self.learn(sample);
-        let may_raise = may_raise || std::mem::take(&mut self.raise_now);
-        let lower = match summary.gpu_ms {
-            // No timestamp queries: only the frame rate to go by.
+        let mut lower = None;
+        let mut by_fps = false;
+        match gpu {
+            // No GPU figure (no timestamp queries, or none fresh): the frame
+            // rate.
             None => {
-                let over = summary
-                    .fps
-                    .is_some_and(|fps| fps < 1000.0 / budget * NO_TIMING_FPS_SHARE);
+                let over =
+                    !self.rate_capped && fps.is_some_and(|fps| fps < target * NO_TIMING_FPS_SHARE);
                 self.over_count = if over { self.over_count + 1 } else { 0 };
-                (self.over_count >= 2).then_some(NO_TIMING_FACTOR)
+                if self.over_count >= 2 {
+                    lower = Some(NO_TIMING_FACTOR);
+                    by_fps = true;
+                }
             }
-            // The cost goes with the square of the scale: the factor.
             Some(gpu) => {
-                let over = gpu > budget * GPU_OVER;
-                self.over_count = if over { self.over_count + 1 } else { 0 };
-                (self.over_count >= 2).then(|| (budget * GPU_AIM / gpu).sqrt())
+                let heavy = gpu > budget * GPU_OVER;
+                let missing = !self.rate_capped
+                    && gpu > budget * GPU_AIM
+                    && fps.is_some_and(|fps| fps < target * FPS_MISS_SHARE);
+                self.over_count = if heavy || missing {
+                    self.over_count + 1
+                } else {
+                    0
+                };
+                if self.over_count >= 2 {
+                    lower = Some((budget * GPU_AIM / gpu).sqrt());
+                    by_fps = !heavy;
+                }
             }
-        };
-        // The first settled reading after a raise checks it.
-        let mut lower = lower;
-        if self.checking && (lower.is_some() || settled) {
-            self.checking = false;
-            if let (None, Some(gpu)) = (lower, summary.gpu_ms) {
-                if gpu > budget * RAISE_CHECK {
+        }
+        // A raise is checked: two settled readings over RAISE_CHECK take it
+        // back.
+        if let (None, Some(count), true, Some(gpu)) = (lower, self.checking, settled, gpu) {
+            if gpu > budget * RAISE_CHECK {
+                self.checking = Some(count + 1);
+                if count + 1 >= 2 {
                     lower = Some((budget * GPU_AIM / gpu).sqrt());
                 }
+            } else {
+                self.checking = None;
             }
         }
         let warm = now - ready_at >= RAISE_WARMUP_MS;
         if let Some(factor) = lower {
             self.over_count = 0;
+            self.checking = None;
+            let before = (view.scale, taa);
             self.lower(factor, now, view, taa, &mut out);
-        } else if let (Some(gpu), true, true, true) = (summary.gpu_ms, may_raise, settled, warm) {
-            self.raise(gpu, budget, now, view, taa, &mut out);
-            self.checking = out.canvas.is_some() || out.taa.is_some();
+            if by_fps && (out.canvas.is_some() || out.taa.is_some()) {
+                let mut probe = self.probe.unwrap_or(Probe {
+                    canvas: before.0,
+                    taa: before.1,
+                    fps: None,
+                    misses: 0,
+                    pending: false,
+                });
+                probe.fps = fps;
+                probe.pending = true;
+                self.probe = Some(probe);
+            }
+        } else if let (Some(gpu), true, true, true, None) =
+            (gpu, raise_ok, settled, warm, self.checking)
+        {
+            self.raise_until = None;
+            self.raise(gpu, budget, now, view, taa, may_raise, &mut out);
+            if out.canvas.is_some() || out.taa.is_some() {
+                self.checking = Some(0);
+            }
         }
         if out.canvas.is_some() {
             self.moved_at = sample;
@@ -472,7 +612,7 @@ impl TunePolicy {
             if scale > 1.0 + 1e-3 {
                 let target = self.stepped(scale, scale * factor, view.step).max(1.0);
                 if scale - target >= 0.01 {
-                    self.failed_canvas = Some(self.failed_canvas.map_or(scale, |f| f.min(scale)));
+                    self.failed_canvas = fail(self.failed_canvas, scale, now);
                     self.move_canvas(target, now, out);
                     return;
                 }
@@ -484,7 +624,7 @@ impl TunePolicy {
                     .max(TAA_MIN_SCALE)
                     .min(own);
                 if current - target >= 0.01 {
-                    self.failed_taa = Some(self.failed_taa.map_or(current, |f| f.min(current)));
+                    self.failed_taa = fail(self.failed_taa, current, now);
                     self.move_taa(target, now, out);
                     return;
                 }
@@ -496,14 +636,9 @@ impl TunePolicy {
             .max(view.min_scale)
             .min(view.tune_ceiling);
         if scale - target >= 0.01 {
-            self.failed_canvas = Some(self.failed_canvas.map_or(scale, |f| f.min(scale)));
+            self.failed_canvas = fail(self.failed_canvas, scale, now);
             self.move_canvas(target, now, out);
         }
-    }
-
-    /// The scale under `failed`, on the grid.
-    fn below(failed: f64, step: f64) -> f64 {
-        on_grid(failed - step * 0.5, step)
     }
 
     /// Where a raise from `current` (costing `gpu`) aims: the scale whose
@@ -513,6 +648,7 @@ impl TunePolicy {
         self.stepped(current, current * room.sqrt(), step)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn raise(
         &mut self,
         gpu: f64,
@@ -520,6 +656,7 @@ impl TunePolicy {
         now: f64,
         view: &TuneView,
         taa: Option<f64>,
+        quiet: bool,
         out: &mut TuneOutcome,
     ) {
         let aim = budget * GPU_AIM;
@@ -530,12 +667,10 @@ impl TunePolicy {
             // TAA's own lever first, back toward the mode's scale (no resize,
             // no hitch: any gain is worth it). The canvas only with it back.
             if current < own - 1e-3 {
-                let mut target = self
+                let target = self
                     .raise_to(current, gpu, aim, RAISE_FIXED_SHARE, view.step)
-                    .min(own);
-                if let Some(failed) = self.failed_taa {
-                    target = target.min(Self::below(failed, view.step));
-                }
+                    .min(own)
+                    .min(cap(self.failed_taa, now, view.step));
                 if target - current >= 0.01 {
                     self.move_taa(target, now, out);
                 }
@@ -543,24 +678,36 @@ impl TunePolicy {
             }
         }
         let scale = view.scale;
-        let share = self.fixed_share(gpu, now, taa);
-        let mut target = self
-            .raise_to(scale, gpu, aim, share, view.step)
-            .min(view.tune_ceiling);
-        if let Some(failed) = self.failed_canvas {
-            target = target.min(Self::below(failed, view.step));
-        }
+        let share = self.fixed_share(gpu, now, taa, quiet);
+        // At a good moment, room for the dearer moments too.
+        let room_aim = if quiet {
+            aim / self.busy_ratio(now, taa)
+        } else {
+            aim
+        };
+        let target = self
+            .raise_to(scale, gpu, room_aim, share, view.step)
+            .min(view.tune_ceiling)
+            .min(cap(self.failed_canvas, now, view.step));
         let gain = (scale * RAISE_MIN_GAIN).min(2.0 * view.step);
         if target - scale >= gain - 1e-9 {
             self.move_canvas(target, now, out);
         }
     }
 
-    /// The first settled measurement after a canvas move, with the (settled)
-    /// one at the move, makes the pair [`Self::fixed_share`] reads: if
-    /// nothing else changed (the TAA scale, the kind of moment), the pixels
-    /// did, and not too long after.
+    /// Keeps the latest settled reading of each kind of moment; the first
+    /// settled measurement after a canvas move, with the (settled) one at
+    /// the move, makes the pair [`Self::fixed_share`] reads: if nothing else
+    /// changed (the TAA scale, the kind of moment), the pixels did, and not
+    /// too long after.
     fn learn(&mut self, sample: Option<Sample>) {
+        if let Some(sample) = sample {
+            if sample.quiet {
+                self.quiet_ref = Some(sample);
+            } else {
+                self.busy_ref = Some(sample);
+            }
+        }
         let (Some(before), Some(after)) = (self.moved_at, sample) else {
             return;
         };
@@ -575,13 +722,14 @@ impl TunePolicy {
         }
     }
 
-    /// The share of `gpu` (the latest measurement) that does not depend on
-    /// the pixel count: from the line through a recent measured pair at the
-    /// current TAA scale, else [`RAISE_FIXED_SHARE`].
-    fn fixed_share(&self, gpu: f64, now: f64, taa: Option<f64>) -> f64 {
+    /// The share of `gpu` that does not depend on the pixel count: from a
+    /// recent measured pair at this TAA scale and this kind of moment, else
+    /// [`RAISE_FIXED_SHARE`].
+    fn fixed_share(&self, gpu: f64, now: f64, taa: Option<f64>, quiet: bool) -> f64 {
         if let Some((a, b)) = self.pair {
             let per_pixel = (b.ms - a.ms) / (b.pixels - a.pixels);
             if b.taa == taa
+                && b.quiet == quiet
                 && now - b.at <= LEARN_WINDOW_MS
                 && per_pixel.is_finite()
                 && per_pixel > 0.0
@@ -591,6 +739,26 @@ impl TunePolicy {
             }
         }
         RAISE_FIXED_SHARE
+    }
+
+    /// How much dearer the other moments (play) are than the good ones (a
+    /// menu) at the same pixels: the latest settled reading of each, at this
+    /// TAA scale, recent; the quiet one carried to the busy one's pixels with
+    /// [`RAISE_FIXED_SHARE`]. 1 when unknown or cheaper.
+    fn busy_ratio(&self, now: f64, taa: Option<f64>) -> f64 {
+        let (Some(q), Some(b)) = (self.quiet_ref, self.busy_ref) else {
+            return 1.0;
+        };
+        if q.taa != taa
+            || b.taa != taa
+            || now - q.at > MOMENT_WINDOW_MS
+            || now - b.at > MOMENT_WINDOW_MS
+        {
+            return 1.0;
+        }
+        let quiet_there =
+            q.ms * (RAISE_FIXED_SHARE + (1.0 - RAISE_FIXED_SHARE) * b.pixels / q.pixels);
+        (b.ms / quiet_there).clamp(1.0, MOMENT_MAX_RATIO)
     }
 
     /// The last resort (see the module docs).
@@ -608,7 +776,7 @@ impl TunePolicy {
             && taa.is_none_or(|scale| scale <= TAA_MIN_SCALE + 1e-3);
         let target = 1000.0 / budget;
         let missing = match (summary.fps, summary.gpu_ms) {
-            (Some(fps), None) => fps < target * STRUGGLE_FPS_SHARE,
+            (Some(fps), None) => !self.rate_capped && fps < target * STRUGGLE_FPS_SHARE,
             (Some(fps), Some(gpu)) => gpu > budget && fps < target * STRUGGLE_FPS_SHARE_TIMED,
             (None, _) => false,
         };
@@ -654,9 +822,10 @@ impl TunePolicy {
             {
                 kind = Some(AdviceKind::Sharper);
             }
-        } else if summary
-            .fps
-            .is_some_and(|fps| fps < 1000.0 / budget * NO_TIMING_FPS_SHARE)
+        } else if !self.rate_capped
+            && summary
+                .fps
+                .is_some_and(|fps| fps < 1000.0 / budget * NO_TIMING_FPS_SHARE)
         {
             kind = Some(AdviceKind::Slow);
             factor = NO_TIMING_FPS_SHARE;
@@ -738,6 +907,12 @@ mod tests {
             view: Option<serde_json::Value>,
             reset_taa: bool,
         },
+        #[serde(rename_all = "camelCase")]
+        CostChanged {
+            now: f64,
+            view: Option<serde_json::Value>,
+            reset_taa: bool,
+        },
     }
 
     #[derive(Deserialize, Default)]
@@ -801,6 +976,14 @@ mod tests {
                         assert_eq!(tuner.recalibrate(*now), *reset_taa, "{at}: resetTaa");
                         merge(&mut view, patch);
                     }
+                    Step::CostChanged {
+                        now,
+                        view: patch,
+                        reset_taa,
+                    } => {
+                        assert_eq!(tuner.cost_changed(*now), *reset_taa, "{at}: resetTaa");
+                        merge(&mut view, patch);
+                    }
                     Step::Report {
                         now,
                         summary,
@@ -844,16 +1027,32 @@ mod tests {
     }
 
     #[test]
-    fn budget() {
+    fn budget_is_the_slowest_rate_at_or_above_60_that_divides_the_refresh() {
+        let at = |hz: f64| frame_budget(Some(1000.0 / hz));
+        let interval = |hz: f64| frame_interval(Some(1000.0 / hz));
+        for (hz, frames, budget) in [
+            (60.0, 1, 1000.0 / 60.0),
+            (75.0, 1, 1000.0 / 75.0),
+            (90.0, 1, 1000.0 / 90.0),
+            (100.0, 1, 10.0),
+            // 110–119 Hz: halving would be under 60 fps.
+            (110.0, 1, 1000.0 / 110.0),
+            (120.0, 2, 1000.0 / 60.0),
+            (144.0, 2, 1000.0 / 72.0),
+            (165.0, 2, 1000.0 / 82.5),
+            (240.0, 4, 1000.0 / 60.0),
+            (360.0, 6, 1000.0 / 60.0),
+        ] {
+            assert_eq!(interval(hz), frames, "{hz} Hz");
+            assert!((at(hz) - budget).abs() < 1e-6, "{hz} Hz: {}", at(hz));
+            assert!(at(hz) <= 1000.0 / 60.0 + 1e-6, "{hz} Hz: at least 60 fps");
+        }
+        // Measured periods are a hair off.
+        assert_eq!(frame_interval(Some(8.34)), 2);
+        assert_eq!(frame_interval(Some(16.68)), 1);
         assert!((frame_budget(None) - 1000.0 / 60.0).abs() < 1e-9);
-        assert!((frame_budget(Some(16.68)) - 1000.0 / 60.0).abs() < 1e-9);
-        // 120 Hz: two refreshes.
-        assert!((frame_budget(Some(8.33)) - 16.66).abs() < 1e-9);
-        // 144 Hz.
-        assert!((frame_budget(Some(6.94)) - 13.88).abs() < 1e-9);
-        // 100 Hz: one.
-        assert!((frame_budget(Some(10.0)) - 10.0).abs() < 1e-9);
-        // A display that measures 25 Hz is not believed.
+        // A display that measures 25 Hz (a GPU holding frames back) is not
+        // believed.
         assert!((frame_budget(Some(40.0)) - 1000.0 / 60.0).abs() < 1e-9);
         assert!((frame_budget(Some(0.0)) - 1000.0 / 60.0).abs() < 1e-9);
     }
@@ -925,14 +1124,16 @@ mod tests {
     }
 
     #[test]
-    fn a_raise_whose_first_settled_reading_is_heavy_is_taken_back() {
+    fn a_raise_that_reads_heavy_twice_is_taken_back() {
         let mut tuner = TunePolicy::new();
         tuner.ready(-RAISE_WARMUP_MS);
         let mut view = desktop_1x();
         let raised = steady(&mut tuner, 3000.0, 9.0, &view, true).canvas.unwrap();
         view.scale = raised;
-        // 87.5% of the budget: under the lowering line, over the check.
-        let back = steady(&mut tuner, 6000.0, 14.6, &view, true)
+        // 84% of the budget: under the lowering line, over the check, twice.
+        assert_eq!(steady(&mut tuner, 6000.0, 14.0, &view, true).canvas, None);
+        let back = tuner
+            .report(7000.0, &timed(14.05), &view, true)
             .canvas
             .unwrap();
         assert!(back < raised && back >= 1.0, "{back}");
@@ -949,24 +1150,6 @@ mod tests {
         assert_eq!(steady(&mut tuner, 6000.0, 9.5, &view, true).canvas, None);
         assert!(steady(&mut tuner, 9000.0, 9.6, &view, true)
             .canvas
-            .is_some());
-    }
-
-    #[test]
-    fn a_repeated_reading_is_not_a_new_measurement() {
-        let mut tuner = TunePolicy::new();
-        tuner.ready(-RAISE_WARMUP_MS);
-        let view = desktop_1x();
-        // The stats repeat the last GPU time through windows without one.
-        assert_eq!(tuner.report(2600.0, &timed(9.0), &view, true).canvas, None);
-        assert_eq!(tuner.report(3600.0, &timed(9.0), &view, true).canvas, None);
-        // Nor does a repeated over-budget reading count twice.
-        let none = TuneOutcome::default();
-        assert_eq!(tuner.report(4600.0, &timed(16.0), &view, true), none);
-        assert_eq!(tuner.report(5600.0, &timed(16.0), &view, true), none);
-        assert!(tuner
-            .report(6600.0, &timed(16.1), &view, true)
-            .taa
             .is_some());
     }
 

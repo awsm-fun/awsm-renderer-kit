@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { GPU_AIM, TunePolicy, Tuner, frameBudget } from '../tune.js';
+import { GPU_AIM, TunePolicy, Tuner, frameBudget, frameInterval } from '../tune.js';
 
 const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../fixtures/tune.json', import.meta.url)), 'utf8'));
 
@@ -27,6 +27,9 @@ test('sequences match the fixture', () => {
         Object.assign(view, step.view ?? {});
       } else if (step.do === 'recalibrate') {
         assert.equal(policy.recalibrate(step.now), step.resetTaa, `${at} resetTaa`);
+        Object.assign(view, step.view ?? {});
+      } else if (step.do === 'costChanged') {
+        assert.equal(policy.costChanged(step.now), step.resetTaa, `${at} resetTaa`);
         Object.assign(view, step.view ?? {});
       } else if (step.do === 'report') {
         Object.assign(view, step.view ?? {});
@@ -69,16 +72,12 @@ test('10.66 ms at 100% with a 16.68 ms budget raises', () => {
   assert.ok(10.66 * (0.4 + 0.6 * out.canvas ** 2) <= 16.68 * GPU_AIM + 1e-9);
 });
 
-test('a repeated reading is no new measurement (the stats keep the last GPU time through empty windows)', () => {
-  const policy = new TunePolicy();
-  policy.ready(0);
-  const view = { scale: 1, minScale: 0.5, step: 0.05, tuneCeiling: 2, ceiling: 2, user: false, taaScale: 1, nativePixels: 1536 * 864 };
-  const at = (now, gpuMs) => policy.report(now, { gpuMs, fps: 60, refreshMs: 16.68 }, view, true);
-  assert.equal(at(2600, 9).canvas, null);
-  assert.equal(at(3600, 9).canvas, null);
-  assert.deepEqual(at(4600, 16), { canvas: null, taa: null, advice: null, struggling: null });
-  assert.deepEqual(at(5600, 16), { canvas: null, taa: null, advice: null, struggling: null });
-  assert.ok(at(6600, 16.1).taa !== null);
+test('the budget: the slowest rate at or above 60 fps that divides the refresh', () => {
+  for (const [hz, frames] of [[60, 1], [75, 1], [90, 1], [100, 1], [110, 1], [120, 2], [144, 2], [165, 2], [240, 4], [360, 6]]) {
+    assert.equal(frameInterval(1000 / hz), frames, `${hz} Hz`);
+    close(frameBudget(1000 / hz), (1000 / hz) * frames, `${hz} Hz`);
+    assert.ok(frameBudget(1000 / hz) <= 1000 / 60 + 1e-6, `${hz} Hz: at least 60 fps`);
+  }
 });
 
 // The adapter on a fake Settings (the struggle cases Dreidel Derby's own
@@ -222,4 +221,34 @@ test('the Settings open is a good moment to raise', () => {
   settings.open = true;
   report(11_000);
   assert.ok(settings.scale > 0.6, `raised to ${settings.scale}`);
+});
+
+test('a mode pick waits for its pipelines: reports are ignored until compiled()', () => {
+  const settings = fakeSettings({ scale: 1, taaScale: 1 });
+  const { tuner, posted, setNow } = makeTuner(settings);
+  setNow(10_000);
+  tuner.modeChanged();
+  // A long compile: the reports still carry the old mode's figures.
+  for (let t = 11_000; t <= 20_000; t += 1000) {
+    setNow(t);
+    tuner.report({ summary: { gpuMs: 25 + t / 1e6, fps: 30, refreshMs: 16.67 } }, false);
+  }
+  assert.equal(posted.length, 0, 'nothing moved while compiling');
+  setNow(21_000);
+  tuner.compiled();
+  // The gap after compiled() holds too.
+  setNow(22_000);
+  tuner.report({ summary: { gpuMs: 25, fps: 30, refreshMs: 16.67 } }, false);
+  assert.equal(posted.length, 0);
+});
+
+test('costChanged(): TAA back at the mode\'s own scale, the default canvas, a fresh start', () => {
+  const settings = fakeSettings({ scale: 0.8, taaScale: 0.67 });
+  const { tuner, feed, posted, setNow } = makeTuner(settings);
+  feed(2, { gpuMs: 20, fps: 45 });
+  assert.ok(posted.at(-1).scale < 0.67, 'TAA lowered');
+  setNow(30_000);
+  tuner.costChanged();
+  assert.deepEqual(posted.at(-1), { type: 'taa-scale', scale: 0.67 });
+  assert.equal(settings.cleared, 1);
 });

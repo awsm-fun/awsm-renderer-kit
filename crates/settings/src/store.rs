@@ -96,15 +96,19 @@ impl SettingsStore {
     /// `native_pixels` (the canvas now: when it was chosen is unknown), and
     /// `ss` / `ss_amount` go. Call it once at start-up, after
     /// [`Self::reset_if_asked`] and before reading the scale
-    /// ([`crate::SettingsPanel::new`] does). Returns the migrated scale.
+    /// ([`crate::SettingsPanel::new`] does). On a display with no room above
+    /// native (`dpr` at `max_effective_dpr` or more) it is only dropped: it
+    /// would pin a 100% user choice there. Returns the migrated scale.
     pub fn migrate_supersample(
         &self,
         policy: &ResolutionPolicy,
         native_pixels: f64,
+        dpr: f64,
     ) -> Option<f64> {
         let amount = storage::get(&self.key("ss"))
             .and_then(|value| value.trim().parse::<f64>().ok())
             .filter(|amount| amount.is_finite() && *amount > 1.0)
+            .filter(|_| dpr < policy.max_effective_dpr)
             .map(|amount| policy.clamp(amount));
         if let Some(scale) = amount {
             self.set_res_scale(scale);

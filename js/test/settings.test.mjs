@@ -117,7 +117,9 @@ test('the ceiling by density and device (the crate\'s ceiling_by_density_and_dev
   close(at(2400, 1600, 1.5), 1.3, '1.5x');
   close(at(3024, 1964, 2), 1, '2x');
   close(at(1000, 800, 3), 1, '3x');
-  close(at(5120, 2880, 1), 1.6, 'max texture');
+  close(at(3840, 2160, 1), 1.35, '16 MP cap (4K)');
+  close(at(5120, 2880, 1), 1, '16 MP cap (5K)');
+  close(at(2560, 1440, 1), 2, '1440p fits');
   close(at(800, 600, 1, { coarse: true }), 1, 'touch');
   close(at(800, 600, 1, { software: true }), 1, 'software');
 });

@@ -74,10 +74,20 @@ pub struct ResolutionPolicy {
     /// separate Supersampling row, whose `supersampleMax` it was.)
     #[serde(default = "default_max_effective_dpr")]
     pub max_effective_dpr: f64,
+    /// The most canvas pixels any scale gives, the user's included (16
+    /// million: 200% of a 1x 2560x1440 screen fits, a 1x 4K screen tops out
+    /// at 135%). Above it a frame costs several times a dense laptop
+    /// screen's, and a GPU may lose its device.
+    #[serde(default = "default_max_pixels")]
+    pub max_pixels: f64,
 }
 
 fn default_max_effective_dpr() -> f64 {
     2.0
+}
+
+fn default_max_pixels() -> f64 {
+    16_000_000.0
 }
 
 impl Default for ResolutionPolicy {
@@ -92,6 +102,7 @@ impl Default for ResolutionPolicy {
             software_start: Some(0.5),
             max_texture: 8192,
             max_effective_dpr: default_max_effective_dpr(),
+            max_pixels: default_max_pixels(),
         }
     }
 }
@@ -128,7 +139,8 @@ impl ResolutionPolicy {
     /// The top of the scale's range for a canvas of `native_w × native_h`
     /// device pixels at `dpr` on `device`: enough for `max_effective_dpr`
     /// device pixels per CSS pixel (rounded down to the step), within
-    /// `max_texture` on the longer side, never below `max_scale`. A touch
+    /// `max_texture` on the longer side and `max_pixels` in all, never below
+    /// `max_scale`. A touch
     /// device or a software GPU gets `max_scale`: no room above native.
     pub fn ceiling(
         &self,
@@ -142,7 +154,8 @@ impl ResolutionPolicy {
             return self.max_scale;
         }
         let room = (self.max_effective_dpr / dpr.max(1.0))
-            .min(f64::from(max_texture.max(1)) / native_w.max(native_h).max(1.0));
+            .min(f64::from(max_texture.max(1)) / native_w.max(native_h).max(1.0))
+            .min((self.max_pixels / (native_w.max(1.0) * native_h.max(1.0))).sqrt());
         self.floor_to_step(room).max(self.max_scale)
     }
 
@@ -805,8 +818,11 @@ mod tests {
         assert!((at(2400.0, 1600.0, 1.5, desktop) - 1.3).abs() < 1e-9);
         assert!((at(3024.0, 1964.0, 2.0, desktop) - 1.0).abs() < 1e-9);
         assert!((at(1000.0, 800.0, 3.0, desktop) - 1.0).abs() < 1e-9);
-        // The largest texture bounds it (5120 × 1.6 = 8192).
-        assert!((at(5120.0, 2880.0, 1.0, desktop) - 1.6).abs() < 1e-9);
+        // The pixel cap bounds it: 16 MP (a 1x 4K screen: 135%; 5120x2880:
+        // 100%, the floor of the range above native).
+        assert!((at(3840.0, 2160.0, 1.0, desktop) - 1.35).abs() < 1e-9);
+        assert!((at(5120.0, 2880.0, 1.0, desktop) - 1.0).abs() < 1e-9);
+        assert!((at(2560.0, 1440.0, 1.0, desktop) - 2.0).abs() < 1e-9);
         let coarse = DeviceClass {
             coarse: true,
             software: false,

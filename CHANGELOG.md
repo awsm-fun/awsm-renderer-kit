@@ -28,14 +28,24 @@ Breaking for an app that used 0.1.6's supersampling API, matches
 - **The resolution auto-tuner** (Dreidel Derby's, generalized): `TunePolicy`
   in the core (pure; `fixtures/tune.json` for both twins), `js/tune.js`
   (`TunePolicy`, `Tuner`), and `SettingsPanel::auto_tune` /
-  `tune` / `tune_ready` (`AutoTuneHooks`). Holds at least 60 fps with
-  headroom (80% of a one-refresh budget, two on 110 Hz+, never slower than
-  60 Hz), lowers after two reports over 92%, raises when the predicted cost
-  at the raised scale fits (fixed-cost share learned from the reports around
-  a canvas move, else 40%) for a gain of ~10%, at a good moment, and never
-  back to a scale that failed. Under TAA: canvas above native first, then
-  TAA's render scale, then the canvas below native. Hooks: `mayRaise`,
-  `onAdvice`, `onStruggling`, a log line.
+  `tune` / `tune_ready` / `cost_changed` (`AutoTuneHooks`). At least 60 fps
+  with headroom: the budget is `frame_interval` refreshes (the slowest rate
+  at or above 60 fps that divides the refresh; a pacer should use the same
+  helper), lowered after two reports over 88%, or over 75% with the frame
+  rate under 95% of target, to 75%; raised when the predicted cost at the
+  raised scale (fixed share learned around a canvas move, else 40%) fits
+  75%, and at a good moment 75% of play's cost too, for a gain of ~10%, on a
+  settled reading, not in a scene's first 8 s; a raise reading over 82%
+  twice is taken back; a failed scale caps raises for 3 minutes. Without a
+  GPU figure the frame rate decides, and a rate that lowering does not raise
+  is taken as capped (levers back, no last resort). Under TAA: canvas above
+  native first, then TAA's render scale, then the canvas below native.
+  Reports between an anti-aliasing pick and its `aa-compile-done` are
+  ignored. Hooks: `mayRaise`, `onAdvice`, `onStruggling`, a log line.
+- **Stats: `summary.gpu_ms` is for governors.** `None` for a window without
+  a fresh GPU sample (the panel shows the held figure as "(held)") and while
+  the GPU group is open (its per-pass timestamps inflate the cost; the
+  smoothed figure starts over when it opens or closes).
 - **Auto re-tunes.** The Auto button (`useAuto()` / `use_auto()`, also for
   an app's own offer) forgets the stored choice, goes back to the default
   and has the auto-tuner start from scratch at once (TAA at the mode's own
@@ -47,6 +57,12 @@ Breaking for an app that used 0.1.6's supersampling API, matches
   `apply_taa_scale(renderer, scale)` (`renderer` feature) applies it.
   `AaModeInfo::taa_scale` (`taaScale` in `settings-options`) carries each
   mode's own render scale.
+- **Resolution range capped at 16 million pixels** (`max_pixels`, serde
+  default), the user's choice included; above 100% the slider applies on
+  release (`change`), not on every step of a drag.
+- **Another display**: a default anti-aliasing mode follows the density
+  (and the tuner starts over); an outgrown user choice shows "Auto ·"; a
+  stored `ss` on a display with no room above native is dropped.
 - **The AA default by display density.** An upscaling TAA preset as the
   desktop default becomes plain TAA under `UPSCALE_MIN_DPR` (1.5)
   (`AaDefaults::pick_at`, `density_default`; JS `pickDefaultAt`), as Dreidel

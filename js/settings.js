@@ -106,6 +106,8 @@ export const USER_SCALE_GROWTH = 1.25;
 // fixtures/resolution.json holds cases both twins are tested against.
 
 const maxEffectiveDpr = (policy) => policy.maxEffectiveDpr ?? 2;
+// The most canvas pixels any scale gives (0.1.8; 16 million when absent).
+const maxPixels = (policy) => policy.maxPixels ?? 16_000_000;
 
 // The highest scale on any display (maxEffectiveDpr at a ratio of 1).
 export function scaleLimit(policy) {
@@ -126,13 +128,15 @@ export function floorToStep(policy, scale) {
 }
 
 // The top of the scale's range: enough for maxEffectiveDpr device pixels
-// per CSS pixel, within maxTexture on the longer side, never below maxScale;
+// per CSS pixel, within maxTexture on the longer side and maxPixels in all,
+// never below maxScale;
 // a touch device or a software GPU gets maxScale (no room above native).
 export function scaleCeiling(policy, nativeW, nativeH, dpr, maxTexture, { coarse = false, software = false } = {}) {
   if (coarse || software) return policy.maxScale;
   const room = Math.min(
     maxEffectiveDpr(policy) / Math.max(dpr, 1),
     Math.max(maxTexture, 1) / Math.max(nativeW, nativeH, 1),
+    Math.sqrt(maxPixels(policy) / (Math.max(nativeW, 1) * Math.max(nativeH, 1))),
   );
   return Math.max(floorToStep(policy, room), policy.maxScale);
 }
@@ -464,12 +468,14 @@ export const SETTINGS_UI = {
 // 0.1.6's Supersampling row is the resolution scale now (0.1.8): a stored
 // `ss` (supersampling on, at that amount, which replaced the resolution while
 // on) becomes the user's scale, chosen at `nativePixels` (the canvas now:
-// when it was chosen is unknown), and `ss` / `ss_amount` go. Returns the
-// migrated scale, or null.
-export function migrateSupersample(prefix, policy, nativePixels) {
+// when it was chosen is unknown), and `ss` / `ss_amount` go. On a display
+// with no room above native (`dpr` at maxEffectiveDpr or more) it is only
+// dropped: it would pin a 100% user choice there. Returns the migrated
+// scale, or null.
+export function migrateSupersample(prefix, policy, nativePixels, dpr = 1) {
   const amount = Number.parseFloat(storageGet(`${prefix}ss`) ?? '');
   let scale = null;
-  if (Number.isFinite(amount) && amount > 1) {
+  if (Number.isFinite(amount) && amount > 1 && dpr < maxEffectiveDpr(policy)) {
     scale = clampScale(policy, amount);
     storageSet(`${prefix}res_scale`, scale.toFixed(2));
     storageSet(`${prefix}res_pixels`, String(Math.round(nativePixels)));
@@ -488,6 +494,9 @@ export class Settings {
   #device;
   #resolution;
   #aa;
+  // Where the mode came from ('url', 'stored', 'default'): a default follows
+  // the display's density when the window moves to another display.
+  #aaSource;
   // The mode of the latest `aa-compile-start`. A `done` says what runs only
   // when that start was for the current pick: otherwise it answers an older
   // one (a quick second pick between TAA presets, which raise no overlay),
@@ -539,7 +548,7 @@ export class Settings {
 
     const rect = canvas.getBoundingClientRect();
     const dpr = Math.max(window.devicePixelRatio || 1, 1);
-    migrateSupersample(prefix, policy, Math.max(rect.width, 1) * dpr * Math.max(rect.height, 1) * dpr);
+    migrateSupersample(prefix, policy, Math.max(rect.width, 1) * dpr * Math.max(rect.height, 1) * dpr, dpr);
     const stored = parseStoredScale(policy, storageGet(`${prefix}res_scale`));
     // The canvas's native pixels when the stored scale was chosen: it holds
     // while the canvas is not much bigger (one stored before 0.1.5 has none,
@@ -562,6 +571,7 @@ export class Settings {
     const storedAa = storageGet(`${prefix}aa`);
     const { mode, source } = initialAa(options, this.#device, storedAa, queryGet('aa'), dpr);
     this.#aa = mode;
+    this.#aaSource = source;
     if (queryGet('aa') !== null && source !== 'url') {
       log(`?aa=${queryGet('aa')} is not one of the modes; ignored`);
     }
@@ -701,14 +711,23 @@ export class Settings {
     }
 
     this.#showScale();
-    this.#resSlider.addEventListener('input', () => {
+    // Up to 100% the slider applies as it moves; above, only where it is let
+    // go (a scale above native costs the square of it: not every step of a
+    // drag to 200% should be rendered, nor stored before it is seen to run).
+    const choose = () => {
       const scale = this.#resolution.setPercent(Number.parseFloat(this.#resSlider.value));
       storageSet(`${this.#prefix}res_scale`, scale.toFixed(2));
       storageSet(`${this.#prefix}res_pixels`, String(Math.round(this.#resolution.nativePixels)));
       this.#showScale();
       this.#onResize(this.backing());
       this.#tuner?.userChose();
+    };
+    this.#resSlider.addEventListener('input', () => {
+      const pct = Number.parseFloat(this.#resSlider.value);
+      if (pct > 100) this.#resLabel.textContent = resolutionLabel(pct, false);
+      else choose();
     });
+    this.#resSlider.addEventListener('change', choose);
     this.#resAuto.addEventListener('click', () => {
       this.useAuto();
       this.#resSlider.focus();
@@ -720,6 +739,7 @@ export class Settings {
       const mode = this.#aaSelect.value;
       if (!this.#options.modes.some((m) => m.id === mode) || mode === this.#aa) return;
       this.#aa = mode;
+      this.#aaSource = 'stored';
       storageSet(`${this.#prefix}aa`, mode);
       this.#showMode();
       this.#onAntiAlias(mode);
@@ -762,6 +782,8 @@ export class Settings {
         return true;
       case 'aa-compile-done':
         this.#compiling.close();
+        // The new mode runs: the auto-tuner's figures start now.
+        this.#tuner?.compiled();
         if (msg.taaFallback) this.#taaUnavailable(msg.taaFallback);
         // What runs now (MSAA after a TAA fallback), once it answers the
         // latest pick. Not stored: the user's choice stays theirs.
@@ -912,11 +934,32 @@ export class Settings {
     if (before[0] !== this.#resolution.nativePixels || before[1] !== this.#resolution.dpr) {
       this.#tuner?.resized();
     }
+    if (before[1] !== this.#resolution.dpr) this.#densityChanged();
+  }
+
+  // Another display (the window dragged between a Retina and a 1x screen):
+  // a default mode follows the density (no upscaling preset under 1.5), and
+  // the auto-tuner starts over (another cost, maybe another GPU).
+  #densityChanged() {
+    if (this.#aaSource === 'default') {
+      const { mode } = initialAa(this.#options, this.#device, null, null, this.#resolution.dpr);
+      if (mode !== this.#aa) {
+        this.#aa = mode;
+        this.#aaSelect.value = mode;
+        this.#showMode();
+        this.#onAntiAlias(mode);
+        this.#tuner?.modeChanged();
+        return;
+      }
+    }
+    this.#tuner?.costChanged();
   }
 
   #showScale() {
     const pct = this.#resolution.percent();
-    const auto = !this.#resolution.hasUserChoice();
+    // Auto while no choice of the user's is in effect (none, or one the
+    // canvas has outgrown).
+    const auto = !this.#resolution.isUser();
     // The range first: a value above the old maximum would be clamped.
     this.#resSlider.max = String(percent(this.#resolution.ceiling));
     this.#resSlider.value = String(pct);

@@ -48,7 +48,8 @@ pub use protocol::{
 };
 pub use resolution::{ResolutionPolicy, ResolutionState, USER_SCALE_GROWTH};
 pub use tune::{
-    frame_budget, Advice, AdviceKind, Struggle, TuneOutcome, TunePolicy, TuneSummary, TuneView,
+    frame_budget, frame_interval, Advice, AdviceKind, Struggle, TuneOutcome, TunePolicy,
+    TuneSummary, TuneView,
 };
 
 #[cfg(feature = "renderer")]

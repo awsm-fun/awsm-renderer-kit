@@ -5742,6 +5742,39 @@
      "user": true
     }
    ]
+  },
+  {
+   "name": "a 1x 4K screen: the user's range stops at 16 million pixels (0.1.8)",
+   "nativeW": 3840,
+   "nativeH": 2160,
+   "dpr": 1,
+   "stored": null,
+   "pixelBudget": 6000000,
+   "steps": [
+    {
+     "do": "expect",
+     "scale": 1.0,
+     "size": [
+      3840,
+      2160
+     ],
+     "ceiling": 1.35,
+     "tuneCeiling": 1.0
+    },
+    {
+     "do": "slider",
+     "percent": 200
+    },
+    {
+     "do": "expect",
+     "scale": 1.35,
+     "size": [
+      5184,
+      2916
+     ],
+     "user": true
+    }
+   ]
   }
  ]
 }

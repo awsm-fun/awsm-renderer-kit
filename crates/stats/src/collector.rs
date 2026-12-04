@@ -341,6 +341,9 @@ pub struct StatsCollector {
     scope_means: Vec<NamedMeans>,
     gpu_pass_means: NamedMeans,
     gpu_empty: u32,
+    /// The last window brought a GPU sample, measured with the GPU group
+    /// collapsed (`Summary::gpu_ms` is only given then).
+    gpu_fresh: bool,
     missed_rate: Option<f64>,
     missed_total: i64,
     late_total: u64,
@@ -390,6 +393,7 @@ impl StatsCollector {
             scope_means: vec![NamedMeans::default(); ScopeKind::GROUPS.len()],
             gpu_pass_means: NamedMeans::default(),
             gpu_empty: 0,
+            gpu_fresh: false,
             missed_rate: None,
             missed_total: 0,
             late_total: 0,
@@ -432,6 +436,11 @@ impl StatsCollector {
         if self.is_open(GPU) != gpu_was {
             self.gpu_pass_base = None;
             self.gpu_pass_means.clear();
+            // Per-pass timestamps change what a frame costs on some GPUs:
+            // the smoothed figure starts over rather than carry one into
+            // the other.
+            self.gpu = None;
+            self.gpu_fresh = false;
         }
         if !self.is_open(PASSES) {
             self.pass_count_base = None;
@@ -706,6 +715,7 @@ impl StatsCollector {
             }
             None => self.gpu_empty += 1,
         }
+        self.gpu_fresh = gpu_ms.is_some() && !self.is_open(GPU);
 
         if self.page_frames > 0 {
             let n = f64::from(self.page_frames);
@@ -866,7 +876,7 @@ impl StatsCollector {
                 refresh_ms: period,
                 fps: self.fps,
                 cpu_ms: self.cpu,
-                gpu_ms: self.gpu,
+                gpu_ms: self.gpu.filter(|_| self.gpu_fresh),
                 page_ms: self.page,
                 frame_interval: self.interval,
             },
@@ -991,6 +1001,8 @@ impl StatsCollector {
 
     fn gpu_group(&self) -> StatGroup {
         let headline = match self.gpu {
+            // No new sample this window: the last figure, marked as held.
+            Some(ms) if self.gpu_empty > 0 => format!("{} (held)", per_frame(ms)),
             Some(ms) => per_frame(ms),
             None if self.gpu_empty >= GPU_EMPTY_WINDOWS => "n/a".to_string(),
             None => "—".to_string(),
@@ -1332,6 +1344,52 @@ mod tests {
         (windows, t)
     }
 
+    /// [`run`] with no GPU sample coming back (timestamps late or lost).
+    fn run_without_gpu(
+        stats: &mut StatsCollector,
+        fake: &Fake,
+        mut t: f64,
+        n: u32,
+    ) -> (Vec<Window>, f64) {
+        let mut windows = Vec::new();
+        for _ in 0..n {
+            t += FRAME;
+            stats.begin_frame(t);
+            if let Some(w) = stats.end_frame(FrameInput::new(t, 3.0), fake) {
+                windows.push(w);
+            }
+        }
+        (windows, t)
+    }
+
+    #[test]
+    fn summary_gpu_only_when_fresh_and_collapsed() {
+        let mut stats = StatsCollector::new(config());
+        stats.set_view(true, vec![]);
+        let fake = Fake::default();
+        let t = live(&mut stats, &fake);
+        refresh(&mut stats);
+        let (windows, t) = run(&mut stats, &fake, t, 60, false);
+        let report = stats.report(&windows[0], vec![]);
+        assert_eq!(report.summary.gpu_ms, Some(4.0));
+        // No new sample: the panel holds the figure, marked; a governor gets
+        // none (it must not act on a held figure).
+        let (windows, t) = run_without_gpu(&mut stats, &fake, t, 60);
+        let report = stats.report(&windows[0], vec![]);
+        assert_eq!(report.summary.gpu_ms, None);
+        assert_eq!(report.gpu.headline, "4.00 ms / frame (held)");
+        // Samples again: fresh.
+        let (windows, t) = run(&mut stats, &fake, t, 60, false);
+        let report = stats.report(&windows[0], vec![]);
+        assert_eq!(report.summary.gpu_ms, Some(4.0));
+        // The GPU group expanded: the figure starts over, none for a governor.
+        stats.set_view(true, vec!["gpu".into()]);
+        let (windows, _) = run(&mut stats, &fake, t, 60, false);
+        let report = stats.report(&windows[0], vec![]);
+        assert_eq!(report.summary.gpu_ms, None);
+        assert_eq!(report.gpu.headline, "4.00 ms / frame");
+    }
+
     fn refresh(stats: &mut StatsCollector) {
         stats.page_sample(
             &[FRAME; 60],
@@ -1449,7 +1507,9 @@ mod tests {
         );
         assert_eq!(report.budget.rows[0].value, "4.0 / 16.7 ms (24%)");
         assert_eq!(report.budget.rows[4].value, "7.0 ms");
-        assert_eq!(report.summary.gpu_ms, Some(4.0));
+        // The GPU group is expanded here: its per-pass timestamps may inflate
+        // the cost, so a governor gets none.
+        assert_eq!(report.summary.gpu_ms, None);
 
         // A lane labelled apart from its group (a thread two sections share).
         let section = SectionSpec::new("app", "app (C, app worker)", Some("sim"))
