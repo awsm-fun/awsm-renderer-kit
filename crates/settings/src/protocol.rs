@@ -70,6 +70,12 @@ pub enum SettingsToWorker {
     /// `resize`: the canvas's backing store should be this many device
     /// pixels.
     Resize { width: u32, height: u32 },
+    /// `taa-scale` (0.1.8): the page's auto-tuner moves TAA's internal render
+    /// scale (0.5 up to the mode's own; the worker applies it with
+    /// [`crate::apply_taa_scale`], at its next frame). Ignored without TAA. An
+    /// `anti-alias` brings the new mode's own scale, so a worker drops a
+    /// `taa-scale` still pending when one arrives.
+    TaaScale { scale: f32 },
 }
 
 impl SettingsToPage {
@@ -86,7 +92,7 @@ impl SettingsToPage {
 
 impl SettingsToWorker {
     /// The `type` strings of this enum.
-    pub const TYPES: [&'static str; 2] = ["anti-alias", "resize"];
+    pub const TYPES: [&'static str; 3] = ["anti-alias", "resize", "taa-scale"];
 }
 
 /// What the page needs from the GPU to size the canvas.
@@ -211,6 +217,9 @@ mod tests {
                 height: 600
             }
         );
+        let msg: SettingsToWorker =
+            serde_json::from_value(json!({"type": "taa-scale", "scale": 0.6})).unwrap();
+        assert_eq!(msg, SettingsToWorker::TaaScale { scale: 0.6 });
         assert!(serde_json::from_value::<SettingsToWorker>(
             json!({"type": "anti-alias", "msaa": true, "smaa": false})
         )
@@ -225,6 +234,8 @@ mod tests {
         let value = wire(&message);
         assert_eq!(value["type"], "settings-options");
         assert_eq!(value["modes"][4]["id"], "taa-quality");
+        assert_eq!(value["modes"][4]["taaScale"], 0.67);
+        assert_eq!(value["modes"][2]["taaScale"], Value::Null);
         assert_eq!(value["defaults"]["desktop"], "taa");
         assert_eq!(value["resolution"]["pixelBudget"], 2_800_000.0);
         assert_eq!(value["resolution"]["softwareStart"], 0.5);
@@ -266,6 +277,7 @@ mod tests {
                 width: 1,
                 height: 1,
             }),
+            wire(&SettingsToWorker::TaaScale { scale: 1.0 }),
         ];
         for (sample, name) in samples.iter().zip(SettingsToWorker::TYPES) {
             assert_eq!(sample["type"], name);

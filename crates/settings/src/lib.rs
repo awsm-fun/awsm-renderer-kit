@@ -5,23 +5,26 @@
 //!   ([`AaDefaults`]), the resolution policy ([`ResolutionPolicy`],
 //!   [`ResolutionState`]), the legacy-key migration, and the protocol
 //!   between the page and the render worker ([`SettingsToPage`],
-//!   [`SettingsToWorker`]).
+//!   [`SettingsToWorker`]), and the resolution auto-tuner's policy
+//!   ([`TunePolicy`]: which lever to move, how far, when).
 //! - **`renderer`** (worker side): [`AaMode::to_anti_aliasing`],
-//!   [`apply_anti_aliasing`] (the "compiling pipelines" flow) and
-//!   [`probe_gpu`].
+//!   [`apply_anti_aliasing`] (the "compiling pipelines" flow),
+//!   [`apply_taa_scale`] (the auto-tuner's TAA lever) and [`probe_gpu`].
 //! - **`scene`**: [`scene_anti_aliasing`], so a scene load keeps the app's
 //!   mode.
 //! - **`web`** (page side): [`SettingsStore`] (localStorage, `?reset`,
 //!   `?aa=`), [`observe_canvas`], and [`fullscreen`] (the page's
 //!   Fullscreen button and F key).
 //! - **`ui`**: [`SettingsPanel`], the web-sys settings modal, compile
-//!   overlay and reduced-quality notice. The JS twin for pages without Rust
+//!   overlay and reduced-quality notice, and the auto-tuner on it
+//!   ([`SettingsPanel::auto_tune`]). The JS twin for pages without Rust
 //!   is `js/settings.js` in the kit repo.
 
 mod aa;
 mod config;
 mod protocol;
 mod resolution;
+mod tune;
 
 #[cfg(feature = "renderer")]
 mod worker;
@@ -36,17 +39,22 @@ mod store;
 mod ui;
 
 pub use aa::{
-    migrate_legacy_aa, retune_target, AaDefaults, AaMode, AaModeInfo, DeviceClass, RetuneLever,
+    density_default, migrate_legacy_aa, retune_target, AaDefaults, AaMode, AaModeInfo, DeviceClass,
+    RetuneLever, UPSCALE_MIN_DPR,
 };
 pub use config::{show_quality_notice, AaSource, SettingsConfig};
 pub use protocol::{
     GpuInfo, InitSettings, SettingsOptions, SettingsToPage, SettingsToWorker, KIT_VERSION,
 };
-pub use resolution::{ResolutionPolicy, ResolutionState};
+pub use resolution::{ResolutionPolicy, ResolutionState, USER_SCALE_GROWTH};
+pub use tune::{
+    frame_budget, Advice, AdviceKind, Struggle, TuneOutcome, TunePolicy, TuneSummary, TuneView,
+};
 
 #[cfg(feature = "renderer")]
 pub use worker::{
-    apply_anti_aliasing, post_to_page, probe_gpu, probe_gpu_with_power_preference, AaCompileEvent,
+    apply_anti_aliasing, apply_taa_scale, post_to_page, probe_gpu, probe_gpu_with_power_preference,
+    AaCompileEvent,
 };
 
 #[cfg(feature = "scene")]
@@ -60,4 +68,4 @@ pub use store::{observe_canvas, CanvasSize, SettingsStore};
 pub use awsm_renderer_kit_web::fullscreen;
 
 #[cfg(feature = "ui")]
-pub use ui::{SettingsHooks, SettingsPanel, SettingsUi};
+pub use ui::{AutoTuneHooks, SettingsHooks, SettingsPanel, SettingsUi};

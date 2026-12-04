@@ -4,12 +4,18 @@
 //
 // Two levers, both the user's to set, both remembered in localStorage:
 //
-//   resolution     the canvas renders at native resolution × this fraction
+//   resolution     the canvas renders at native resolution × this scale
 //                  (the output size). The renderer's cost grows with the
 //                  number of pixels, so on a weak GPU or a high-DPI phone
 //                  this is what buys the frame rate back. Changes reach the
 //                  renderer as ordinary `resize` messages. Under TAA the
 //                  presets lower the renderer's internal scale on top of it.
+//                  On a display of under two device pixels per CSS pixel it
+//                  goes ABOVE 100% too (0.1.8): the canvas renders more
+//                  pixels than the screen has and the browser scales them
+//                  down (supersampling). The default stays at most native;
+//                  the auto-tuner (tune.js) goes above it as far as the GPU
+//                  has time for.
 //   anti-aliasing  Off, SMAA, 4× MSAA, TAA, or TAA upscaling from 67%, 58%
 //                  or 50%. It is baked into the renderer's pipelines, so a
 //                  change goes to the render worker (`anti-alias`), which
@@ -21,13 +27,10 @@
 // from the device class (touch screen, software GPU) and the window size, and
 // never over a choice the user made.
 //
-// Supersampling (0.1.6) is the third, opt-in: the canvas above native
-// resolution (the browser scales it down), at an amount the user picks; the
-// resolution scale is set aside while it is on, and no auto-tuner moves it.
-//
-// Stored keys, all under the app's prefix: `res_scale` ("0.80"), `ss` (the
-// supersampling amount while on, "1.50"), `ss_amount` (the last amount), `aa` (the
-// mode id). `?reset` forgets them (and the stats panel's); `?aa=<id>` picks a
+// Stored keys, all under the app's prefix: `res_scale` ("0.80", "1.40"),
+// `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the
+// mode id). 0.1.6's `ss` (a separate Supersampling row) becomes `res_scale`
+// once. `?reset` forgets them (and the stats panel's); `?aa=<id>` picks a
 // mode for this session without storing it.
 
 import {
@@ -56,7 +59,8 @@ export const SETTINGS_TYPES = [
 // ── ?reset ─────────────────────────────────────────────────────────────────
 
 // The keys `?reset` clears that are present now: the kit's own (`res_scale`,
-// `res_pixels`, `aa`, `stats`, every `stats_open_*`), the legacy pair, and the app's
+// `res_pixels`, `aa`, `stats`, every `stats_open_*`, and 0.1.6's `ss` /
+// `ss_amount`), the legacy pair, and the app's
 // `extraKeys` (full keys). Nothing else under the prefix: a game's best
 // score or progress survives.
 export function resetKeys({ prefix, extraKeys = [], legacyAaKeys = null }) {
@@ -98,12 +102,39 @@ export const USER_SCALE_GROWTH = 1.25;
 //
 // `policy` is the `resolution` of the worker's `settings-options`: minScale,
 // maxScale, step, pixelBudget, minEffectiveDpr, coarseStart, softwareStart
-// (or null), maxTexture. fixtures/resolution.json holds cases both twins are
-// tested against.
+// (or null), maxTexture, maxEffectiveDpr (0.1.8; 2 when absent).
+// fixtures/resolution.json holds cases both twins are tested against.
 
+const maxEffectiveDpr = (policy) => policy.maxEffectiveDpr ?? 2;
+
+// The highest scale on any display (maxEffectiveDpr at a ratio of 1).
+export function scaleLimit(policy) {
+  return Math.max(policy.maxScale, maxEffectiveDpr(policy));
+}
+
+// Within the widest range a scale can have; a state holds it to its own
+// ceiling too.
 export function clampScale(policy, scale) {
   if (Number.isNaN(scale)) return policy.maxScale;
-  return Math.min(Math.max(scale, policy.minScale), policy.maxScale);
+  return Math.min(Math.max(scale, policy.minScale), scaleLimit(policy));
+}
+
+// Rounded down to the step (a hair of float error forgiven).
+export function floorToStep(policy, scale) {
+  const steps = Math.max(Math.round(1 / policy.step), 1);
+  return Math.floor(scale * steps + 1e-9) / steps;
+}
+
+// The top of the scale's range: enough for maxEffectiveDpr device pixels
+// per CSS pixel, within maxTexture on the longer side, never below maxScale;
+// a touch device or a software GPU gets maxScale (no room above native).
+export function scaleCeiling(policy, nativeW, nativeH, dpr, maxTexture, { coarse = false, software = false } = {}) {
+  if (coarse || software) return policy.maxScale;
+  const room = Math.min(
+    maxEffectiveDpr(policy) / Math.max(dpr, 1),
+    Math.max(maxTexture, 1) / Math.max(nativeW, nativeH, 1),
+  );
+  return Math.max(floorToStep(policy, room), policy.maxScale);
 }
 
 // The device-class ceiling for the default scale.
@@ -149,27 +180,12 @@ export function parseStoredScale(policy, value) {
 // A scale as the slider shows it: 0.6 → 60.
 export const percent = (scale) => Math.round(scale * 100);
 
-// Supersampling's numbers, with the crate's defaults for a policy from a
-// worker older than 0.1.6.
-const ssStep = (policy) => Math.max(policy.supersampleStep ?? 0.25, 0.01);
-export const supersampleMin = (policy) => 1 + ssStep(policy);
-export const supersampleMax = (policy) => Math.max(policy.supersampleMax ?? 2.0, supersampleMin(policy));
-export const supersampleDefault = (policy) => policy.supersampleDefault ?? 1.5;
-
-// A supersampling amount on the step, within its range; null (off) at or
-// below native, or not a number.
-export function clampSupersample(policy, amount) {
-  if (!Number.isFinite(amount) || amount <= 1) return null;
-  const step = ssStep(policy);
-  const snapped = 1 + Math.round((amount - 1) / step) * step;
-  return Math.min(Math.max(snapped, supersampleMin(policy)), supersampleMax(policy));
-}
-
 export class ResolutionState {
   #policy;
   #nativeW;
   #nativeH;
   #dpr;
+  #device;
   #cap;
   #user;
   #scale;
@@ -179,8 +195,6 @@ export class ResolutionState {
   // when it was chosen: it holds up to USER_SCALE_GROWTH times that.
   #userScale = null;
   #userPixels = null;
-  // Supersampling's amount, null while off.
-  #supersample = null;
 
   // `stored`: the stored scale or null (a stored scale is the user's, and
   // no auto-tuner moves it). `storedPixels`: the native pixels it was chosen
@@ -191,14 +205,15 @@ export class ResolutionState {
     this.#nativeW = Math.max(nativeW, 1);
     this.#nativeH = Math.max(nativeH, 1);
     this.#dpr = Math.max(dpr, 1);
+    this.#device = { coarse: Boolean(device?.coarse), software: Boolean(device?.software) };
     this.#cap = policyCap(policy, device);
+    this.#maxTexture = policy.maxTexture;
     if (stored !== null && stored !== undefined) {
       this.#userScale = clampScale(policy, stored);
       this.#userPixels = storedPixels;
     }
     this.#user = this.#userHolds();
-    this.#maxTexture = policy.maxTexture;
-    this.#scale = this.#user ? this.#userScale : this.#lighter(this.autoScale());
+    this.#scale = this.#user ? Math.min(this.#userScale, this.ceiling) : this.#lighter(this.autoScale());
   }
 
   // A default scale, no higher than an outgrown user choice.
@@ -237,9 +252,25 @@ export class ResolutionState {
     return this.#dpr;
   }
 
-  // The device-class ceiling for a default or tuned scale.
+  // The device-class ceiling for the default scale.
   get cap() {
     return this.#cap;
+  }
+
+  // The top of the scale's range here: the slider's maximum, and the most a
+  // user's choice gets (above 1 on a display under maxEffectiveDpr).
+  get ceiling() {
+    return scaleCeiling(this.#policy, this.#nativeW, this.#nativeH, this.#dpr, this.#maxTexture, this.#device);
+  }
+
+  // The most an auto-tuner may set: the device ceiling, and above native
+  // only within the ceiling and the pixel budget. (The default itself never
+  // goes above native.)
+  get tuneCeiling() {
+    const ceiling = this.ceiling;
+    if (ceiling <= this.#policy.maxScale) return this.#cap;
+    const budget = Math.sqrt(this.#policy.pixelBudget / this.nativePixels);
+    return Math.min(Math.max(this.#cap, Math.min(ceiling, floorToStep(this.#policy, budget))), ceiling);
   }
 
   // Whether an auto-tuner's scale is in effect.
@@ -252,27 +283,7 @@ export class ResolutionState {
   }
 
   backing() {
-    return backingSize(this.#nativeW, this.#nativeH, this.effectiveScale, this.#maxTexture);
-  }
-
-  // Supersampling's amount, null while off.
-  get supersample() {
-    return this.#supersample;
-  }
-
-  // What the canvas renders at, as a multiple of native: the supersampling
-  // amount while it is on, else the resolution scale.
-  get effectiveScale() {
-    return this.#supersample ?? this.#scale;
-  }
-
-  // Supersampling on at `amount` (on the step, within the range) or off
-  // (null, or an amount at or below native). Returns whether the canvas
-  // size changes.
-  setSupersample(amount) {
-    const before = this.effectiveScale;
-    this.#supersample = amount === null || amount === undefined ? null : clampSupersample(this.#policy, amount);
-    return Math.abs(this.effectiveScale - before) >= 1e-9;
+    return backingSize(this.#nativeW, this.#nativeH, this.#scale, this.#maxTexture);
   }
 
   // The canvas's layout size or the pixel ratio changed: the default is
@@ -288,7 +299,7 @@ export class ResolutionState {
     this.#dpr = ratio;
     this.#user = this.#userHolds();
     if (this.#user) {
-      this.#scale = this.#userScale;
+      this.#scale = Math.min(this.#userScale, this.ceiling);
     } else {
       this.#scale = this.#lighter(
         this.#tunedPixels === null ? this.autoScale() : this.scaleFor(this.#tunedPixels),
@@ -297,23 +308,23 @@ export class ResolutionState {
   }
 
   // The scale that gives about `pixels` canvas pixels at the current size,
-  // within the default's limits (Dreidel Derby's #scaleFor).
+  // within an auto-tuner's limits (Dreidel Derby's #scaleFor).
   scaleFor(pixels) {
     const policy = this.#policy;
+    const ceiling = this.tuneCeiling;
     const fit = Math.sqrt(Math.max(pixels, 0) / (this.#nativeW * this.#nativeH));
     const steps = Math.max(Math.round(1 / policy.step), 1);
-    const stepped = Math.floor(Math.min(fit, this.#cap) * steps) / steps;
+    const stepped = Math.floor(Math.min(fit, ceiling) * steps) / steps;
     const floor = Math.max(policy.minScale, Math.min(policy.minEffectiveDpr / this.#dpr, this.#cap));
-    return Math.min(Math.max(stepped, floor), policy.maxScale);
+    return Math.min(Math.max(stepped, floor), ceiling);
   }
 
   // An app's auto-tuner sets the scale: ignored for a user scale, clamped to
-  // the range and the device ceiling, remembered as canvas pixels. Returns
-  // the scale applied, or null if nothing changed.
+  // the range and tuneCeiling, remembered as canvas pixels. Returns the
+  // scale applied, or null if nothing changed.
   setAutoScale(scale) {
-    // Supersampling is the user's choice too: an auto-tuner leaves it.
-    if (this.#user || this.#supersample !== null || !Number.isFinite(scale)) return null;
-    const ceiling = this.#lighter(Math.min(this.#cap, this.#policy.maxScale));
+    if (this.#user || !Number.isFinite(scale)) return null;
+    const ceiling = this.#lighter(this.tuneCeiling);
     const next = Math.max(Math.min(scale, ceiling), this.#policy.minScale);
     this.#tunedPixels = this.#nativeW * this.#nativeH * next * next;
     if (Math.abs(next - this.#scale) < 1e-9) return null;
@@ -333,24 +344,30 @@ export class ResolutionState {
   }
 
   // The worker's GPU report: its largest texture caps the canvas, and a
-  // software adapter lowers the default. Returns whether the scale went down.
+  // software adapter lowers the default (and gets no room above native).
+  // Returns whether the scale went down.
   gpuInfo({ isFallback, maxTextureDim }) {
     this.#maxTexture = Math.max(maxTextureDim >>> 0, 1);
-    if (isFallback && this.#policy.softwareStart != null) {
-      this.#cap = Math.min(this.#cap, this.#policy.softwareStart);
-      const auto = this.autoScale();
-      if (!this.#user && this.#scale > auto) {
-        this.#scale = auto;
-        return true;
+    let lowered = false;
+    if (isFallback) {
+      this.#device.software = true;
+      if (this.#policy.softwareStart != null) {
+        this.#cap = Math.min(this.#cap, this.#policy.softwareStart);
+        const auto = this.autoScale();
+        if (!this.#user && this.#scale > auto) {
+          this.#scale = auto;
+          lowered = true;
+        }
       }
     }
-    return false;
+    this.#scale = Math.min(this.#scale, this.ceiling);
+    return lowered;
   }
 
   // The user moved the slider. Returns the new scale (what to store, with
   // nativePixels).
   setPercent(pct) {
-    this.#scale = clampScale(this.#policy, (pct || 100) / 100);
+    this.#scale = Math.min(clampScale(this.#policy, (pct || 100) / 100), this.ceiling);
     this.#userScale = this.#scale;
     this.#userPixels = this.nativePixels;
     this.#user = true;
@@ -380,16 +397,46 @@ export function pickDefault(defaults, { coarse = false, software = false } = {})
   return software ? defaults.software : coarse ? defaults.coarse : defaults.desktop;
 }
 
+// Under this many device pixels per CSS pixel a TAA upscaling preset is not
+// the desktop default: plain TAA is (the crate's UPSCALE_MIN_DPR, which
+// says why).
+export const UPSCALE_MIN_DPR = 1.5;
+const TAA_UPSCALING = ['taa-quality', 'taa-balanced', 'taa-performance'];
+
+// pickDefault on a display of `dpr`: an upscaling preset as the desktop
+// default becomes plain `taa` under UPSCALE_MIN_DPR.
+export function pickDefaultAt(defaults, device = {}, dpr = UPSCALE_MIN_DPR) {
+  const mode = pickDefault(defaults, device);
+  if (device.software || device.coarse) return mode;
+  return TAA_UPSCALING.includes(mode) && dpr < UPSCALE_MIN_DPR ? 'taa' : mode;
+}
+
 // The mode this session starts with, and where it came from: `?aa=` (this
-// session only), else the stored id, else the device default. Ids the menu
-// does not offer are ignored.
-export function initialAa(options, device, stored, url) {
+// session only), else the stored id, else the device default for a display
+// of `dpr` (pickDefaultAt). Ids the menu does not offer are ignored.
+export function initialAa(options, device, stored, url, dpr = UPSCALE_MIN_DPR) {
   const offered = (id) => options.modes.some((mode) => mode.id === id);
   if (url != null && offered(url)) return { mode: url, source: 'url' };
   if (stored != null && offered(stored)) return { mode: stored, source: 'stored' };
-  const fallback = pickDefault(options.defaults, device);
+  const dense = pickDefaultAt(options.defaults, device, dpr);
+  const fallback = offered(dense) ? dense : pickDefault(options.defaults, device);
   return { mode: offered(fallback) ? fallback : options.modes[0]?.id ?? fallback, source: 'default' };
 }
+
+// Each TAA mode's own render scale, for a worker older than 0.1.8 (whose
+// `modes` do not carry `taaScale`).
+const TAA_SCALES = { taa: 1, 'taa-quality': 0.67, 'taa-balanced': 0.58, 'taa-performance': 0.5 };
+
+// The resolution row's label: "Resolution — Auto · 140%" (Auto while no
+// choice is stored). What above 100% means is the row's tooltip.
+export function resolutionLabel(pct, auto) {
+  return `Resolution — ${auto ? 'Auto · ' : ''}${pct}%`;
+}
+
+const RESOLUTION_TITLE =
+  'The canvas resolution. Above 100% the canvas renders more pixels than the screen has and ' +
+  'the browser scales them down (supersampling): smoother edges, at about the square of the ' +
+  'scale in GPU time. Auto follows the GPU.';
 
 // ── The Settings panel ─────────────────────────────────────────────────────
 
@@ -409,12 +456,28 @@ export const SETTINGS_UI = {
     "each direction compiles shaders; after that it's cached and instant.",
   // false: no anti-aliasing menu (an app with a fixed mode).
   showAa: true,
-  // false: no supersampling row.
-  showSupersample: true,
   // Escape that closes the Settings modal stops there (a game that pauses
   // on Escape).
   escapeStops: false,
 };
+
+// 0.1.6's Supersampling row is the resolution scale now (0.1.8): a stored
+// `ss` (supersampling on, at that amount, which replaced the resolution while
+// on) becomes the user's scale, chosen at `nativePixels` (the canvas now:
+// when it was chosen is unknown), and `ss` / `ss_amount` go. Returns the
+// migrated scale, or null.
+export function migrateSupersample(prefix, policy, nativePixels) {
+  const amount = Number.parseFloat(storageGet(`${prefix}ss`) ?? '');
+  let scale = null;
+  if (Number.isFinite(amount) && amount > 1) {
+    scale = clampScale(policy, amount);
+    storageSet(`${prefix}res_scale`, scale.toFixed(2));
+    storageSet(`${prefix}res_pixels`, String(Math.round(nativePixels)));
+  }
+  storageRemove(`${prefix}ss`);
+  storageRemove(`${prefix}ss_amount`);
+  return scale;
+}
 
 export class Settings {
   #prefix;
@@ -434,6 +497,9 @@ export class Settings {
   #showQualityNotice;
   #onResize = () => {};
   #onAntiAlias = () => {};
+  // The auto-tuner (tune.js), once one is attached: told about resizes,
+  // slider moves, mode changes and the Auto button.
+  #tuner = null;
 
   #settings;
   #qualityNotice;
@@ -442,11 +508,6 @@ export class Settings {
   #resLabel;
   #resAuto;
   #resSlider;
-  #ssLabel;
-  #ssCheck;
-  #ssSlider;
-  // The amount the checkbox turns on (the last chosen).
-  #ssAmount;
   #aaSelect;
 
   // Reads the stored choices and works out the defaults; builds the
@@ -478,6 +539,7 @@ export class Settings {
 
     const rect = canvas.getBoundingClientRect();
     const dpr = Math.max(window.devicePixelRatio || 1, 1);
+    migrateSupersample(prefix, policy, Math.max(rect.width, 1) * dpr * Math.max(rect.height, 1) * dpr);
     const stored = parseStoredScale(policy, storageGet(`${prefix}res_scale`));
     // The canvas's native pixels when the stored scale was chosen: it holds
     // while the canvas is not much bigger (one stored before 0.1.5 has none,
@@ -496,14 +558,9 @@ export class Settings {
       storedPixels,
     );
     if (options.gpu) this.#gpuInfo(options.gpu, false);
-    this.#resolution.setSupersample(clampSupersample(policy, Number.parseFloat(storageGet(`${prefix}ss`) ?? '')));
-    this.#ssAmount =
-      clampSupersample(policy, Number.parseFloat(storageGet(`${prefix}ss_amount`) ?? '')) ??
-      clampSupersample(policy, supersampleDefault(policy)) ??
-      supersampleMin(policy);
 
     const storedAa = storageGet(`${prefix}aa`);
-    const { mode, source } = initialAa(options, this.#device, storedAa, queryGet('aa'));
+    const { mode, source } = initialAa(options, this.#device, storedAa, queryGet('aa'), dpr);
     this.#aa = mode;
     if (queryGet('aa') !== null && source !== 'url') {
       log(`?aa=${queryGet('aa')} is not one of the modes; ignored`);
@@ -534,20 +591,58 @@ export class Settings {
   }
 
   // Whether the resolution scale is the user's (stored, or set with the
-  // slider), or supersampling is on. An auto-tuner never moves either.
+  // slider). An auto-tuner never moves it.
   isUserScale() {
-    return this.#resolution.isUser() || this.#resolution.supersample !== null;
+    return this.#resolution.isUser();
   }
 
-  // Supersampling's amount, null while off.
-  supersample() {
-    return this.#resolution.supersample;
+  // The top of the resolution's range here (the slider's maximum: above 1
+  // on a display of under two device pixels per CSS pixel).
+  ceiling() {
+    return this.#resolution.ceiling;
   }
 
-  // What the canvas renders at, as a multiple of native (the supersampling
-  // amount while it is on, else the resolution scale).
-  effectiveScale() {
-    return this.#resolution.effectiveScale;
+  // Whether the Settings modal is open (a good moment to raise the
+  // resolution: the app behind it is paused).
+  isOpen() {
+    return this.#settings.isOpen();
+  }
+
+  // What an auto-tuner reads at a report (the crate's TuneView).
+  tuneView() {
+    const r = this.#resolution;
+    const policy = this.#options.resolution;
+    const mode = this.#options.modes.find((m) => m.id === this.#aa);
+    const taaScale = mode?.taaScale !== undefined ? mode.taaScale : (TAA_SCALES[this.#aa] ?? null);
+    return {
+      scale: r.scale,
+      minScale: policy.minScale,
+      step: policy.step,
+      tuneCeiling: r.tuneCeiling,
+      ceiling: r.ceiling,
+      user: r.isUser(),
+      taaScale,
+      nativePixels: r.nativePixels,
+    };
+  }
+
+  // An auto-tuner (tune.js's Tuner does this itself) hears about resizes,
+  // slider moves, mode changes and the Auto button: { resized(),
+  // userChose(), modeChanged(), recalibrate() }.
+  attachTuner(tuner) {
+    this.#tuner = tuner;
+  }
+
+  // The Auto button, pressed: forgets the user's stored choice, back to the
+  // default, and the auto-tuner (if any) tunes from scratch at once. An
+  // app's "Use Auto" offer can call this too.
+  useAuto() {
+    storageRemove(`${this.#prefix}res_scale`);
+    storageRemove(`${this.#prefix}res_pixels`);
+    const changed = this.#resolution.useAuto();
+    this.#showScale();
+    if (changed) this.#onResize(this.backing());
+    this.#tuner?.recalibrate();
   }
 
   // devicePixelRatio (at least 1) as of the last resize.
@@ -612,38 +707,11 @@ export class Settings {
       storageSet(`${this.#prefix}res_pixels`, String(Math.round(this.#resolution.nativePixels)));
       this.#showScale();
       this.#onResize(this.backing());
+      this.#tuner?.userChose();
     });
     this.#resAuto.addEventListener('click', () => {
-      storageRemove(`${this.#prefix}res_scale`);
-      storageRemove(`${this.#prefix}res_pixels`);
-      const changed = this.#resolution.useAuto();
-      this.#showScale();
-      if (changed) this.#onResize(this.backing());
+      this.useAuto();
       this.#resSlider.focus();
-    });
-
-    const storeSupersample = (amount) => {
-      if (amount === null) {
-        storageRemove(`${this.#prefix}ss`);
-      } else {
-        storageSet(`${this.#prefix}ss`, amount.toFixed(2));
-        storageSet(`${this.#prefix}ss_amount`, amount.toFixed(2));
-      }
-    };
-    this.#ssCheck.addEventListener('change', () => {
-      const changed = this.#resolution.setSupersample(this.#ssCheck.checked ? this.#ssAmount : null);
-      storeSupersample(this.#resolution.supersample);
-      this.#showScale();
-      if (changed) this.#onResize(this.backing());
-    });
-    this.#ssSlider.addEventListener('input', () => {
-      const amount = clampSupersample(this.#options.resolution, Number.parseFloat(this.#ssSlider.value) / 100);
-      if (amount === null) return;
-      this.#ssAmount = amount;
-      const changed = this.#resolution.setSupersample(amount);
-      storeSupersample(amount);
-      this.#showScale();
-      if (changed) this.#onResize(this.backing());
     });
 
     this.#aaSelect.value = this.#aa;
@@ -655,6 +723,8 @@ export class Settings {
       storageSet(`${this.#prefix}aa`, mode);
       this.#showMode();
       this.#onAntiAlias(mode);
+      // Another cost per pixel: the auto-tuner starts over from the default.
+      this.#tuner?.modeChanged();
     });
   }
 
@@ -740,7 +810,7 @@ export class Settings {
     card.append(this.#closeButton(), el('h2', '', ui.title));
 
     const resRow = el('div', 'settings-row');
-    this.#resLabel = el('label', 'settings-label', 'Resolution — 100%');
+    this.#resLabel = el('label', 'settings-label', resolutionLabel(100, true));
     this.#resLabel.id = 'res-label';
     this.#resLabel.htmlFor = 'res-slider';
     this.#resSlider = el('input', 'res-slider');
@@ -752,37 +822,16 @@ export class Settings {
       step: String(Math.max(Math.round(policy.step * 100), 1)),
     });
     this.#resSlider.setAttribute('aria-label', 'render resolution');
+    this.#resSlider.title = RESOLUTION_TITLE;
+    this.#resLabel.title = RESOLUTION_TITLE;
     // Pressed while the resolution is wholly automatic; with a user choice
     // (holding, or outgrown and still capping it), a press goes back to it.
+    // Either way a press re-tunes from scratch.
     this.#resAuto = el('button', 'settings-auto', 'Auto');
     this.#resAuto.type = 'button';
-    this.#resAuto.title = 'Pick the resolution for this screen automatically';
+    this.#resAuto.title = 'Pick the resolution automatically, and keep it fitted to this GPU (forgets your choice)';
     resRow.append(this.#resLabel, this.#resAuto, this.#resSlider);
     card.append(resRow);
-
-    // Supersampling: the canvas above native resolution (the browser scales
-    // it down), off by default; its amount while on.
-    const ssRow = el('div', 'settings-row');
-    this.#ssLabel = el('label', 'settings-label', 'Supersampling — off');
-    this.#ssLabel.id = 'ss-label';
-    this.#ssLabel.htmlFor = 'ss-check';
-    this.#ssCheck = el('input', 'settings-check');
-    Object.assign(this.#ssCheck, { id: 'ss-check', type: 'checkbox' });
-    this.#ssCheck.setAttribute('aria-label', 'supersampling');
-    this.#ssCheck.title =
-      'Render above the screen\'s resolution and scale down: smoother edges, at a much higher GPU cost (the amount squared)';
-    this.#ssSlider = el('input', 'res-slider');
-    Object.assign(this.#ssSlider, {
-      id: 'ss-slider',
-      type: 'range',
-      min: String(percent(supersampleMin(policy))),
-      max: String(percent(supersampleMax(policy))),
-      step: String(Math.max(Math.round(ssStep(policy) * 100), 1)),
-    });
-    this.#ssSlider.setAttribute('aria-label', 'supersampling amount');
-    ssRow.append(this.#ssLabel, this.#ssCheck, this.#ssSlider);
-    setShown(ssRow, ui.showSupersample);
-    card.append(ssRow);
 
     const aaRow = el('div', 'settings-row');
     const aaLabel = el('label', 'settings-label', 'Anti-aliasing');
@@ -856,24 +905,23 @@ export class Settings {
       nativeW = Math.max(box.inlineSize, 1);
       nativeH = Math.max(box.blockSize, 1);
     }
+    const before = [this.#resolution.nativePixels, this.#resolution.dpr];
     this.#resolution.resized(nativeW, nativeH, dpr);
     this.#showScale();
     this.#onResize(this.backing());
+    if (before[0] !== this.#resolution.nativePixels || before[1] !== this.#resolution.dpr) {
+      this.#tuner?.resized();
+    }
   }
 
   #showScale() {
     const pct = this.#resolution.percent();
+    const auto = !this.#resolution.hasUserChoice();
+    // The range first: a value above the old maximum would be clamped.
+    this.#resSlider.max = String(percent(this.#resolution.ceiling));
     this.#resSlider.value = String(pct);
-    this.#resLabel.textContent = `Resolution — ${pct}%`;
-    this.#resAuto.setAttribute('aria-pressed', String(!this.#resolution.hasUserChoice()));
-    // Supersampling sets the resolution aside while it is on.
-    const ss = this.#resolution.supersample;
-    this.#resSlider.disabled = ss !== null;
-    this.#resAuto.disabled = ss !== null;
-    this.#ssCheck.checked = ss !== null;
-    this.#ssSlider.disabled = ss === null;
-    this.#ssSlider.value = String(percent(ss ?? this.#ssAmount));
-    this.#ssLabel.textContent = ss === null ? 'Supersampling — off' : `Supersampling — ${percent(ss)}%`;
+    this.#resLabel.textContent = resolutionLabel(pct, auto);
+    this.#resAuto.setAttribute('aria-pressed', String(auto));
   }
 
   #showMode() {

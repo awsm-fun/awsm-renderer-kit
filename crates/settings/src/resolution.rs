@@ -14,6 +14,15 @@
 //! (softer than that reads as blurry), so a display with a ratio of 1 keeps
 //! native resolution however large it is; its user has the slider.
 //!
+//! **Above native.** On a display of fewer device pixels per CSS pixel than
+//! [`ResolutionPolicy::max_effective_dpr`] (2: a 1x or 1.25x monitor) the
+//! scale may go above 1: the canvas renders more pixels than the screen has
+//! and the browser scales it down (supersampling), the one cure for edges
+//! that stair-step at one sample per screen pixel. The range is
+//! [`ResolutionState::ceiling`]; the default never goes above native, and an
+//! auto-tuner goes above it only as far as the GPU has time for (and the
+//! pixel budget allows: [`ResolutionState::tune_ceiling`]).
+//!
 //! **Interaction with TAA.** A change of the canvas size changes TAA's output
 //! size, which resets its history (one frame without anti-aliasing over the
 //! whole picture). A user dragging the slider does not mind; an auto-tuner
@@ -32,8 +41,10 @@ pub struct ResolutionPolicy {
     /// The slider's floor (0.5). Below it the picture turns to mush for
     /// little more speed.
     pub min_scale: f64,
-    /// The resolution slider's ceiling (1.0): native resolution. Rendering
-    /// above native is supersampling, a separate opt-in (below).
+    /// The default's ceiling (1.0): native resolution. The default never goes
+    /// above it; the user's slider and an auto-tuner may, up to
+    /// [`Self::max_effective_dpr`] on a display of fewer device pixels per
+    /// CSS pixel ([`Self::ceiling`]).
     pub max_scale: f64,
     /// The slider's step (0.05). The default is rounded DOWN to it, so the
     /// thumb, its label and the real scale agree.
@@ -54,29 +65,19 @@ pub struct ResolutionPolicy {
     /// The largest canvas side assumed until the worker reports the GPU's
     /// real limit (8192: every WebGPU device supports at least this).
     pub max_texture: u32,
-    /// Supersampling (0.1.6): the user can render the canvas at more than
-    /// native resolution (the browser scales it down), off by default. Its
-    /// largest amount (2.0: four samples per screen pixel).
-    #[serde(default = "default_supersample_max")]
-    pub supersample_max: f64,
-    /// The supersampling slider's step (0.25).
-    #[serde(default = "default_supersample_step")]
-    pub supersample_step: f64,
-    /// The amount supersampling starts at when turned on (1.5).
-    #[serde(default = "default_supersample_default")]
-    pub supersample_default: f64,
+    /// The most device pixels per CSS pixel the canvas may render at (2.0:
+    /// what a dense display has). On a display with fewer (a 1x or 1.25x
+    /// monitor) the scale's range goes above 1 to reach it: the canvas
+    /// renders above native and the browser scales it down (supersampling),
+    /// so 200% at a ratio of 1, 160% at 1.25, none at 2. Touch devices and
+    /// software GPUs get no room above native. (0.1.8; it replaced 0.1.6's
+    /// separate Supersampling row, whose `supersampleMax` it was.)
+    #[serde(default = "default_max_effective_dpr")]
+    pub max_effective_dpr: f64,
 }
 
-fn default_supersample_max() -> f64 {
+fn default_max_effective_dpr() -> f64 {
     2.0
-}
-
-fn default_supersample_step() -> f64 {
-    0.25
-}
-
-fn default_supersample_default() -> f64 {
-    1.5
 }
 
 impl Default for ResolutionPolicy {
@@ -90,25 +91,59 @@ impl Default for ResolutionPolicy {
             coarse_start: 0.6,
             software_start: Some(0.5),
             max_texture: 8192,
-            supersample_max: default_supersample_max(),
-            supersample_step: default_supersample_step(),
-            supersample_default: default_supersample_default(),
+            max_effective_dpr: default_max_effective_dpr(),
         }
     }
 }
 
 impl ResolutionPolicy {
-    /// `scale` within the slider's range (NaN becomes the ceiling).
+    /// `scale` within the widest range a scale can have, the slider's floor
+    /// to [`Self::scale_limit`] (NaN becomes `max_scale`). A state holds it
+    /// to its own [`ResolutionState::ceiling`] too.
     pub fn clamp(&self, scale: f64) -> f64 {
         if scale.is_nan() {
             return self.max_scale;
         }
-        scale.clamp(self.min_scale, self.max_scale)
+        scale.clamp(self.min_scale, self.scale_limit())
+    }
+
+    /// The highest scale on any display: `max_effective_dpr` at a ratio of 1
+    /// (and never below `max_scale`).
+    pub fn scale_limit(&self) -> f64 {
+        self.max_scale.max(self.max_effective_dpr)
     }
 
     /// Steps per unit of scale (20 for 0.05).
     fn steps(&self) -> f64 {
         (1.0 / self.step).round().max(1.0)
+    }
+
+    /// `scale` rounded down to the step (a hair of float error forgiven:
+    /// 0.7 × 20 is 13.999…).
+    pub fn floor_to_step(&self, scale: f64) -> f64 {
+        let steps = self.steps();
+        (scale * steps + 1e-9).floor() / steps
+    }
+
+    /// The top of the scale's range for a canvas of `native_w × native_h`
+    /// device pixels at `dpr` on `device`: enough for `max_effective_dpr`
+    /// device pixels per CSS pixel (rounded down to the step), within
+    /// `max_texture` on the longer side, never below `max_scale`. A touch
+    /// device or a software GPU gets `max_scale`: no room above native.
+    pub fn ceiling(
+        &self,
+        native_w: f64,
+        native_h: f64,
+        dpr: f64,
+        max_texture: u32,
+        device: DeviceClass,
+    ) -> f64 {
+        if device.coarse || device.software {
+            return self.max_scale;
+        }
+        let room = (self.max_effective_dpr / dpr.max(1.0))
+            .min(f64::from(max_texture.max(1)) / native_w.max(native_h).max(1.0));
+        self.floor_to_step(room).max(self.max_scale)
     }
 
     /// The device-class ceiling for the default scale: the coarse start on a
@@ -187,26 +222,9 @@ impl ResolutionPolicy {
         (scale * 100.0).round().max(0.0) as u32
     }
 
-    /// The slider's percentage as a scale, clamped (NaN → the ceiling).
+    /// The slider's percentage as a scale, clamped (NaN → `max_scale`).
     pub fn from_percent(&self, percent: f64) -> f64 {
         self.clamp(percent / 100.0)
-    }
-
-    /// The smallest supersampling amount (one step above native).
-    pub fn supersample_min(&self) -> f64 {
-        1.0 + self.supersample_step.max(0.01)
-    }
-
-    /// A supersampling amount on the step, within its range; `None` (off)
-    /// for an amount at or below native, or not a number.
-    pub fn clamp_supersample(&self, amount: f64) -> Option<f64> {
-        if !amount.is_finite() || amount <= 1.0 {
-            return None;
-        }
-        let step = self.supersample_step.max(0.01);
-        let snapped = 1.0 + ((amount - 1.0) / step).round() * step;
-        let max = self.supersample_max.max(self.supersample_min());
-        Some(snapped.clamp(self.supersample_min(), max))
     }
 }
 
@@ -220,6 +238,9 @@ pub struct ResolutionState {
     native_w: f64,
     native_h: f64,
     dpr: f64,
+    /// The device class: a touch device or a software GPU gets no room above
+    /// native ([`ResolutionPolicy::ceiling`]).
+    device: DeviceClass,
     cap: f64,
     user: bool,
     scale: f64,
@@ -232,10 +253,6 @@ pub struct ResolutionState {
     /// pixels when it was chosen (`NaN`: unknown, as for a scale stored
     /// before 0.1.5). It holds up to [`USER_SCALE_GROWTH`] times that.
     user_choice: Option<(f64, f64)>,
-    /// Supersampling: the canvas at this multiple of native resolution (the
-    /// user's choice; the resolution scale is set aside while it is on, and
-    /// no auto-tuner moves either). `None`: off.
-    supersample: Option<f64>,
 }
 
 /// A scale the user chose holds while the canvas has at most this many times
@@ -264,6 +281,7 @@ impl ResolutionState {
             native_w: native_w.max(1.0),
             native_h: native_h.max(1.0),
             dpr: dpr.max(1.0),
+            device,
             cap: policy.cap(device),
             user: stored.is_some(),
             scale: 1.0,
@@ -271,7 +289,6 @@ impl ResolutionState {
             tuned_pixels: None,
             user_choice: stored
                 .map(|scale| (policy.clamp(scale), native_w.max(1.0) * native_h.max(1.0))),
-            supersample: None,
         };
         if !state.apply_user_choice() {
             state.scale = state.lighter(state.auto_scale());
@@ -306,13 +323,15 @@ impl ResolutionState {
     }
 
     /// Whether the user's choice holds at the current size: sets `user`
-    /// and, if it holds, the scale. Returns whether it holds.
+    /// and, if it holds, the scale (within the current ceiling: a choice
+    /// above native made on a 1x display is native on a dense one). Returns
+    /// whether it holds.
     fn apply_user_choice(&mut self) -> bool {
         let native = self.native_pixels();
         self.user = false;
         if let Some((scale, chosen_at)) = self.user_choice {
             if native <= chosen_at * USER_SCALE_GROWTH {
-                self.scale = scale;
+                self.scale = scale.min(self.ceiling());
                 self.user = true;
             }
         }
@@ -345,10 +364,38 @@ impl ResolutionState {
         self.dpr
     }
 
-    /// The device-class ceiling for a default or tuned scale (the coarse or
+    /// The device-class ceiling for the default scale (the coarse or
     /// software start, else the policy's maximum).
     pub fn cap(&self) -> f64 {
         self.cap
+    }
+
+    /// The top of the scale's range here: the slider's maximum, and the
+    /// most a user's choice gets ([`ResolutionPolicy::ceiling`]: above 1 on
+    /// a display under `max_effective_dpr` device pixels per CSS pixel).
+    pub fn ceiling(&self) -> f64 {
+        self.policy.ceiling(
+            self.native_w,
+            self.native_h,
+            self.dpr,
+            self.max_texture,
+            self.device,
+        )
+    }
+
+    /// The most an auto-tuner may set ([`Self::set_auto_scale`]): the device
+    /// ceiling ([`Self::cap`]), and above native only within
+    /// [`Self::ceiling`] and the pixel budget. (The default itself never
+    /// goes above native: only a GPU measured to have the time gets more.)
+    pub fn tune_ceiling(&self) -> f64 {
+        let ceiling = self.ceiling();
+        if ceiling <= self.policy.max_scale {
+            return self.cap;
+        }
+        let budget = (self.policy.pixel_budget / self.native_pixels()).sqrt();
+        self.cap
+            .max(ceiling.min(self.policy.floor_to_step(budget)))
+            .min(ceiling)
     }
 
     /// The largest canvas side in effect.
@@ -364,33 +411,8 @@ impl ResolutionState {
 
     /// The backing-store size for the current state.
     pub fn backing(&self) -> (u32, u32) {
-        self.policy.backing_size(
-            self.native_w,
-            self.native_h,
-            self.effective_scale(),
-            self.max_texture,
-        )
-    }
-
-    /// The supersampling amount, `None` while off.
-    pub fn supersample(&self) -> Option<f64> {
-        self.supersample
-    }
-
-    /// What the canvas renders at, as a multiple of native: the
-    /// supersampling amount while it is on, else the resolution scale.
-    pub fn effective_scale(&self) -> f64 {
-        self.supersample.unwrap_or(self.scale)
-    }
-
-    /// Turns supersampling on at `amount` (snapped to the step, within the
-    /// range) or off (`None`, or an amount at or below native). Returns
-    /// whether the canvas size changes.
-    pub fn set_supersample(&mut self, amount: Option<f64>) -> bool {
-        let next = amount.and_then(|a| self.policy.clamp_supersample(a));
-        let before = self.effective_scale();
-        self.supersample = next;
-        (self.effective_scale() - before).abs() >= 1e-9
+        self.policy
+            .backing_size(self.native_w, self.native_h, self.scale, self.max_texture)
     }
 
     /// The canvas's layout size or the pixel ratio changed. The default
@@ -420,34 +442,33 @@ impl ResolutionState {
     }
 
     /// The scale that gives about `pixels` canvas pixels at the current
-    /// size, within the default's limits: under the device ceiling, on the
-    /// step (rounded down), not below the minimum effective pixel ratio
-    /// (unless the ceiling is), within the range. (Dreidel Derby's
+    /// size, within an auto-tuner's limits: under [`Self::tune_ceiling`], on
+    /// the step (rounded down), not below the minimum effective pixel ratio
+    /// (unless the device ceiling is), within the range. (Dreidel Derby's
     /// `#scaleFor`.)
     pub fn scale_for(&self, pixels: f64) -> f64 {
         let policy = &self.policy;
+        let ceiling = self.tune_ceiling();
         let fit = (pixels.max(0.0) / (self.native_w * self.native_h)).sqrt();
         let steps = policy.steps();
-        let stepped = (fit.min(self.cap) * steps).floor() / steps;
+        let stepped = (fit.min(ceiling) * steps).floor() / steps;
         let floor = policy
             .min_scale
             .max((policy.min_effective_dpr / self.dpr).min(self.cap));
-        stepped.max(floor).min(policy.max_scale)
+        stepped.max(floor).min(ceiling)
     }
 
-    /// An app's auto-tuner (one that moves the canvas scale: see
-    /// [`crate::retune_target`]) sets the scale. Ignored while the scale is
-    /// the user's. Clamped to the range and the device ceiling, taken as
-    /// given otherwise (the tuner picks its own step), and remembered as
-    /// canvas pixels for later resizes. Not stored. Returns the scale
-    /// applied, or `None` if nothing changed (a user scale, or the same
-    /// scale).
+    /// An app's auto-tuner (`AutoTuner`, or one of its own) sets the scale.
+    /// Ignored while the scale is the user's. Clamped to the range and
+    /// [`Self::tune_ceiling`], taken as given otherwise (the tuner picks its
+    /// own step), and remembered as canvas pixels for later resizes. Not
+    /// stored. Returns the scale applied, or `None` if nothing changed (a
+    /// user scale, or the same scale).
     pub fn set_auto_scale(&mut self, scale: f64) -> Option<f64> {
-        // Supersampling is the user's choice too: an auto-tuner leaves it.
-        if self.user || self.supersample.is_some() || !scale.is_finite() {
+        if self.user || !scale.is_finite() {
             return None;
         }
-        let ceiling = self.lighter(self.cap.min(self.policy.max_scale));
+        let ceiling = self.lighter(self.tune_ceiling());
         let scale = scale.min(ceiling).max(self.policy.min_scale);
         self.tuned_pixels = Some(self.native_w * self.native_h * scale * scale);
         if (scale - self.scale).abs() < 1e-9 {
@@ -478,21 +499,29 @@ impl ResolutionState {
     }
 
     /// The worker's report on the GPU: its largest texture caps the canvas,
-    /// and a software adapter lowers the default. Returns whether the scale
-    /// was lowered (the page may say so in its loading log).
+    /// and a software adapter lowers the default (and gets no room above
+    /// native). Returns whether the scale was lowered (the page may say so
+    /// in its loading log).
     pub fn gpu_info(&mut self, info: &GpuInfo) -> bool {
         self.max_texture = info.max_texture_dim.max(1);
+        let mut lowered = false;
         if info.is_fallback {
+            self.device.software = true;
             if let Some(start) = self.policy.software_start {
                 self.cap = self.cap.min(start);
                 let auto = self.auto_scale();
                 if !self.user && self.scale > auto {
                     self.scale = auto;
-                    return true;
+                    lowered = true;
                 }
             }
         }
-        false
+        // Within the (maybe lower) ceiling.
+        let ceiling = self.ceiling();
+        if self.scale > ceiling {
+            self.scale = ceiling;
+        }
+        lowered
     }
 
     /// The user moved the slider to `percent`. Returns the new scale (what
@@ -503,7 +532,7 @@ impl ResolutionState {
         } else {
             100.0
         };
-        self.scale = self.policy.from_percent(percent);
+        self.scale = self.policy.from_percent(percent).min(self.ceiling());
         self.user = true;
         self.tuned_pixels = None;
         self.user_choice = Some((self.scale, self.native_pixels()));
@@ -577,6 +606,8 @@ mod tests {
         stored_pixels: Option<f64>,
         #[serde(default)]
         legacy_stored: bool,
+        #[serde(default)]
+        pixel_budget: Option<f64>,
         steps: Vec<Step>,
     }
 
@@ -590,10 +621,10 @@ mod tests {
             #[serde(default)]
             user: Option<bool>,
             #[serde(default)]
-            effective: Option<f64>,
+            ceiling: Option<f64>,
+            #[serde(default)]
+            tune_ceiling: Option<f64>,
         },
-        #[serde(rename_all = "camelCase")]
-        Supersample { amount: Option<f64>, changed: bool },
         #[serde(rename_all = "camelCase")]
         Resize {
             native_w: f64,
@@ -668,8 +699,12 @@ mod tests {
                 coarse: case.coarse,
                 software: false,
             };
+            let policy = ResolutionPolicy {
+                pixel_budget: case.pixel_budget.unwrap_or(2_800_000.0),
+                ..Default::default()
+            };
             let mut state = ResolutionState::new(
-                ResolutionPolicy::default(),
+                policy,
                 case.native_w,
                 case.native_h,
                 case.dpr,
@@ -688,21 +723,22 @@ mod tests {
                         scale,
                         size,
                         user,
-                        effective,
+                        ceiling,
+                        tune_ceiling,
                     } => {
                         assert!((state.scale() - scale).abs() < 1e-9, "{at}: scale");
                         assert_eq!(state.backing(), size, "{at}: size");
                         if let Some(user) = user {
                             assert_eq!(state.is_user(), user, "{at}: user");
                         }
-                        let effective = effective.unwrap_or(scale);
-                        assert!(
-                            (state.effective_scale() - effective).abs() < 1e-9,
-                            "{at}: effective"
-                        );
-                    }
-                    Step::Supersample { amount, changed } => {
-                        assert_eq!(state.set_supersample(amount), changed, "{at}: changed");
+                        if let Some(ceiling) = ceiling {
+                            let got = state.ceiling();
+                            assert!((got - ceiling).abs() < 1e-9, "{at}: ceiling {got}");
+                        }
+                        if let Some(tune) = tune_ceiling {
+                            let got = state.tune_ceiling();
+                            assert!((got - tune).abs() < 1e-9, "{at}: tune ceiling {got}");
+                        }
                     }
                     Step::Resize {
                         native_w,
@@ -747,7 +783,9 @@ mod tests {
         let policy = ResolutionPolicy::default();
         assert_eq!(policy.parse_stored("0.80"), Some(0.8));
         assert_eq!(policy.parse_stored("0.3"), Some(0.5));
-        assert_eq!(policy.parse_stored("7"), Some(1.0));
+        // Up to the widest range (a choice above native on a 1x display).
+        assert_eq!(policy.parse_stored("7"), Some(2.0));
+        assert_eq!(policy.parse_stored("1.40"), Some(1.4));
         assert_eq!(policy.parse_stored("x"), None);
         assert_eq!(policy.parse_stored(""), None);
         assert_eq!(policy.parse_stored("NaN"), None);
@@ -755,6 +793,40 @@ mod tests {
         assert_eq!(ResolutionPolicy::format_stored(0.65), "0.65");
         assert_eq!(ResolutionPolicy::percent(0.6), 60);
         assert_eq!(ResolutionPolicy::percent(0.55), 55);
+    }
+
+    #[test]
+    fn ceiling_by_density_and_device() {
+        let policy = ResolutionPolicy::default();
+        let desktop = DeviceClass::default();
+        let at = |w: f64, h: f64, dpr: f64, device| policy.ceiling(w, h, dpr, 8192, device);
+        assert!((at(1536.0, 864.0, 1.0, desktop) - 2.0).abs() < 1e-9);
+        assert!((at(1920.0, 1080.0, 1.25, desktop) - 1.6).abs() < 1e-9);
+        assert!((at(2400.0, 1600.0, 1.5, desktop) - 1.3).abs() < 1e-9);
+        assert!((at(3024.0, 1964.0, 2.0, desktop) - 1.0).abs() < 1e-9);
+        assert!((at(1000.0, 800.0, 3.0, desktop) - 1.0).abs() < 1e-9);
+        // The largest texture bounds it (5120 × 1.6 = 8192).
+        assert!((at(5120.0, 2880.0, 1.0, desktop) - 1.6).abs() < 1e-9);
+        let coarse = DeviceClass {
+            coarse: true,
+            software: false,
+        };
+        let software = DeviceClass {
+            coarse: false,
+            software: true,
+        };
+        assert!((at(800.0, 600.0, 1.0, coarse) - 1.0).abs() < 1e-9);
+        assert!((at(800.0, 600.0, 1.0, software) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_default_never_goes_above_native() {
+        let policy = ResolutionPolicy::default();
+        for (w, h, dpr) in [(800.0, 600.0, 1.0), (1536.0, 864.0, 1.0), (1.0, 1.0, 1.0)] {
+            let state = ResolutionState::new(policy, w, h, dpr, DeviceClass::default(), None);
+            assert!((state.scale() - 1.0).abs() < 1e-9, "{w}x{h}");
+            assert!(state.ceiling() > 1.0);
+        }
     }
 
     #[test]

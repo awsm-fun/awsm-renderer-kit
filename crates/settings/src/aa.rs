@@ -116,12 +116,25 @@ impl AaMode {
         }
     }
 
+    /// Whether this is a TAA upscaling preset (renders below the canvas).
+    pub const fn is_taa_upscaling(self) -> bool {
+        matches!(
+            self,
+            AaMode::TaaQuality | AaMode::TaaBalanced | AaMode::TaaPerformance
+        )
+    }
+
     /// The menu entry as the protocol carries it.
     pub fn info(self) -> AaModeInfo {
         AaModeInfo {
             id: self,
             label: self.label().to_string(),
             description: self.description().to_string(),
+            // Two decimals, as the presets are written (an f32 0.67 would
+            // reach JSON as 0.6700000166893005).
+            taa_scale: self
+                .taa_render_scale()
+                .map(|scale| (f64::from(scale) * 100.0).round() / 100.0),
         }
     }
 }
@@ -134,6 +147,11 @@ pub struct AaModeInfo {
     pub id: AaMode,
     pub label: String,
     pub description: String,
+    /// The mode's own TAA render scale ([`AaMode::taa_render_scale`]), `null`
+    /// for a mode without TAA: where an auto-tuner's TAA lever starts (0.1.8;
+    /// absent from older workers).
+    #[serde(rename = "taaScale", default)]
+    pub taa_scale: Option<f64>,
 }
 
 /// What a device is, as far as the defaults care.
@@ -182,6 +200,38 @@ impl AaDefaults {
         } else {
             self.desktop
         }
+    }
+
+    /// [`Self::pick`] on a display of `dpr` device pixels per CSS pixel: a
+    /// TAA upscaling preset as the desktop default becomes plain TAA under
+    /// [`UPSCALE_MIN_DPR`] ([`density_default`]).
+    pub fn pick_at(&self, device: DeviceClass, dpr: f64) -> AaMode {
+        let mode = self.pick(device);
+        if device.software || device.coarse {
+            mode
+        } else {
+            density_default(mode, dpr)
+        }
+    }
+}
+
+/// Under this many device pixels per CSS pixel a TAA upscaling preset is not
+/// the desktop default: plain TAA (native) is (2026-12-03, Dreidel Derby).
+/// On a dense display 67% is still more than one rendered pixel per CSS
+/// pixel; on a ~1x one it is about 0.67, and small, fast-moving edges
+/// stair-step whatever TAA does, while TAA at native costs little more there
+/// (the screen has a quarter of a dense one's pixels). An auto-tuner still
+/// lowers TAA's render scale if a GPU cannot hold it.
+pub const UPSCALE_MIN_DPR: f64 = 1.5;
+
+/// A desktop default for a display of `dpr`: an upscaling preset becomes
+/// [`AaMode::Taa`] under [`UPSCALE_MIN_DPR`]. (Not applied to a stored
+/// choice or `?aa=`: those are the user's.)
+pub fn density_default(mode: AaMode, dpr: f64) -> AaMode {
+    if mode.is_taa_upscaling() && dpr < UPSCALE_MIN_DPR {
+        AaMode::Taa
+    } else {
+        mode
     }
 }
 
@@ -345,6 +395,35 @@ mod tests {
             AaMode::TaaPerformance
         );
         assert_eq!(custom.pick(coarse), AaMode::Smaa);
+    }
+
+    #[test]
+    fn upscaling_defaults_need_a_dense_display() {
+        let defaults = AaDefaults {
+            desktop: AaMode::TaaQuality,
+            ..AaDefaults::default()
+        };
+        let desktop = DeviceClass::default();
+        assert_eq!(defaults.pick_at(desktop, 2.0), AaMode::TaaQuality);
+        assert_eq!(defaults.pick_at(desktop, 1.5), AaMode::TaaQuality);
+        assert_eq!(defaults.pick_at(desktop, 1.25), AaMode::Taa);
+        assert_eq!(defaults.pick_at(desktop, 1.0), AaMode::Taa);
+        let msaa = AaDefaults {
+            desktop: AaMode::Msaa,
+            ..AaDefaults::default()
+        };
+        assert_eq!(msaa.pick_at(desktop, 1.0), AaMode::Msaa);
+        let coarse = AaDefaults {
+            coarse: AaMode::TaaPerformance,
+            ..AaDefaults::default()
+        };
+        let phone = DeviceClass {
+            coarse: true,
+            software: false,
+        };
+        assert_eq!(coarse.pick_at(phone, 1.0), AaMode::TaaPerformance);
+        assert_eq!(AaMode::TaaQuality.info().taa_scale, Some(0.67));
+        assert_eq!(AaMode::Msaa.info().taa_scale, None);
     }
 
     #[test]

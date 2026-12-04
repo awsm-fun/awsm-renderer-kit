@@ -39,10 +39,14 @@ impl SettingsConfig {
         AaMode::from_id(id).filter(|mode| self.offers(*mode))
     }
 
-    /// The default for `device`, or the first offered mode when the app
-    /// configured a default its menu does not offer.
-    pub fn default_for(&self, device: DeviceClass) -> AaMode {
-        let mode = self.defaults.pick(device);
+    /// The default for `device` on a display of `dpr` device pixels per CSS
+    /// pixel ([`AaDefaults::pick_at`]: no upscaling preset under 1.5 on a
+    /// desktop, when plain TAA is offered), or the first offered mode when
+    /// the app configured a default its menu does not offer.
+    pub fn default_for(&self, device: DeviceClass, dpr: f64) -> AaMode {
+        let picked = self.defaults.pick(device);
+        let dense = self.defaults.pick_at(device, dpr);
+        let mode = if self.offers(dense) { dense } else { picked };
         if self.offers(mode) {
             mode
         } else {
@@ -51,11 +55,13 @@ impl SettingsConfig {
     }
 
     /// The mode this session starts with: `?aa=` (for this session only, not
-    /// stored), else the stored choice, else the device default. Ids that
-    /// are not offered are ignored.
+    /// stored), else the stored choice, else the device default for a
+    /// display of `dpr` ([`Self::default_for`]). Ids that are not offered
+    /// are ignored.
     pub fn initial_aa(
         &self,
         device: DeviceClass,
+        dpr: f64,
         stored: Option<&str>,
         url: Option<&str>,
     ) -> (AaMode, AaSource) {
@@ -65,7 +71,7 @@ impl SettingsConfig {
         if let Some(mode) = stored.and_then(|id| self.parse(id)) {
             return (mode, AaSource::Stored);
         }
-        (self.default_for(device), AaSource::Default)
+        (self.default_for(device, dpr), AaSource::Default)
     }
 }
 
@@ -103,32 +109,62 @@ mod tests {
     fn initial_mode_precedence() {
         let config = SettingsConfig::default();
         assert_eq!(
-            config.initial_aa(DESKTOP, None, None),
+            config.initial_aa(DESKTOP, 2.0, None, None),
             (AaMode::Taa, AaSource::Default)
         );
         assert_eq!(
-            config.initial_aa(PHONE, None, None),
+            config.initial_aa(PHONE, 2.0, None, None),
             (AaMode::Off, AaSource::Default)
         );
         // Stored before the kit: still honoured.
         assert_eq!(
-            config.initial_aa(DESKTOP, Some("msaa"), None),
+            config.initial_aa(DESKTOP, 2.0, Some("msaa"), None),
             (AaMode::Msaa, AaSource::Stored)
         );
         assert_eq!(
-            config.initial_aa(PHONE, Some("smaa"), None),
+            config.initial_aa(PHONE, 2.0, Some("smaa"), None),
             (AaMode::Smaa, AaSource::Stored)
         );
         // ?aa= wins for the session.
         assert_eq!(
-            config.initial_aa(DESKTOP, Some("msaa"), Some("taa-quality")),
+            config.initial_aa(DESKTOP, 2.0, Some("msaa"), Some("taa-quality")),
             (AaMode::TaaQuality, AaSource::Url)
         );
         // Junk is ignored.
         assert_eq!(
-            config.initial_aa(DESKTOP, Some("msaa8"), Some("fxaa")),
+            config.initial_aa(DESKTOP, 2.0, Some("msaa8"), Some("fxaa")),
             (AaMode::Taa, AaSource::Default)
         );
+    }
+
+    #[test]
+    fn density_default() {
+        let config = SettingsConfig {
+            defaults: AaDefaults {
+                desktop: AaMode::TaaQuality,
+                ..AaDefaults::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            config.initial_aa(DESKTOP, 2.0, None, None),
+            (AaMode::TaaQuality, AaSource::Default)
+        );
+        assert_eq!(
+            config.initial_aa(DESKTOP, 1.0, None, None),
+            (AaMode::Taa, AaSource::Default)
+        );
+        // A stored choice is the user's, whatever the display.
+        assert_eq!(
+            config.initial_aa(DESKTOP, 1.0, Some("taa-quality"), None),
+            (AaMode::TaaQuality, AaSource::Stored)
+        );
+        // Without plain TAA in the menu, the preset stays.
+        let no_taa = SettingsConfig {
+            modes: vec![AaMode::Msaa, AaMode::TaaQuality],
+            ..config
+        };
+        assert_eq!(no_taa.default_for(DESKTOP, 1.0), AaMode::TaaQuality);
     }
 
     #[test]
@@ -138,10 +174,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            config.initial_aa(DESKTOP, Some("taa"), Some("off")),
+            config.initial_aa(DESKTOP, 2.0, Some("taa"), Some("off")),
             (AaMode::Msaa, AaSource::Default)
         );
-        assert_eq!(config.default_for(PHONE), AaMode::Msaa);
+        assert_eq!(config.default_for(PHONE, 2.0), AaMode::Msaa);
     }
 
     #[test]

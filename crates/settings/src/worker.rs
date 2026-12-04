@@ -119,6 +119,23 @@ pub async fn apply_anti_aliasing(
     result
 }
 
+/// `taa-scale` ([`crate::SettingsToWorker::TaaScale`]): sets TAA's internal
+/// render scale for an auto-tuner (`AwsmRenderer::set_taa_render_scale`: no
+/// pipeline compiles, TAA keeps its history, where a canvas resize would
+/// reset it). Returns the scale now in effect, `Ok(None)` without TAA (a mode
+/// change raced the message: the new mode brings its own scale). Call it from
+/// the frame loop, with the renderer in hand, and not while an
+/// [`apply_anti_aliasing`] is pending.
+pub fn apply_taa_scale(renderer: &mut AwsmRenderer, scale: f32) -> Result<Option<f32>, String> {
+    if renderer.taa_render_scale().is_none() {
+        return Ok(None);
+    }
+    renderer
+        .set_taa_render_scale(scale)
+        .map_err(|err| format!("TAA render scale {scale}: {err}"))?;
+    Ok(renderer.taa_render_scale())
+}
+
 /// Asks the GPU what the page needs to size the canvas: whether the adapter
 /// is a software fallback, and its largest 2D texture. A separate,
 /// lightweight adapter request, made before the renderer builds its own

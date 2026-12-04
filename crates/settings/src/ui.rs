@@ -2,15 +2,20 @@
 //! anti-aliasing menu, the app's own rows), the reduced-quality notice and
 //! the "compiling pipelines" overlay. No framework. The twin of
 //! `js/settings.js`'s `Settings`: the same DOM (ids `settings`, `res-label`,
-//! `res-slider`, `ss-label`, `ss-check`, `ss-slider`, `aa-select`,
-//! `quality-notice`, `aa-compile`,
+//! `res-slider`, `aa-select`, `quality-notice`, `aa-compile`,
 //! `aa-compile-line`; classes `settings-overlay`, `settings-modal`,
-//! `settings-row`, `settings-label`, `res-slider`, `settings-select`,
-//! `settings-hint`, `notice-text`, `notice-ok`, `compile-overlay`), so one
-//! stylesheet serves both families.
+//! `settings-row`, `settings-label`, `settings-auto`, `res-slider`,
+//! `settings-select`, `settings-hint`, `notice-text`, `notice-ok`,
+//! `compile-overlay`), so one stylesheet serves both families.
 //!
 //! The app owns where the panel lives (`container`), the button that opens
 //! it, and the CSS.
+//!
+//! **The auto-tuner** ([`SettingsPanel::auto_tune`], 0.1.8) runs on the
+//! panel: the app feeds it the stats reports ([`SettingsPanel::tune`]) and
+//! forwards its `taa-scale` messages to the render worker; the panel tells it
+//! about resizes, slider moves, mode changes and the Auto button itself. The
+//! policy is [`crate::TunePolicy`]'s.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,9 +29,11 @@ use web_sys::{
 
 use crate::store::{observe_canvas, CanvasSize};
 use crate::{
-    show_quality_notice, AaMode, AaSource, DeviceClass, GpuInfo, ResolutionPolicy, ResolutionState,
-    SettingsConfig, SettingsOptions, SettingsStore, SettingsToPage,
+    show_quality_notice, AaMode, AaSource, Advice, AdviceKind, DeviceClass, GpuInfo,
+    ResolutionPolicy, ResolutionState, SettingsConfig, SettingsOptions, SettingsStore,
+    SettingsToPage, Struggle, TuneOutcome, TunePolicy, TuneSummary, TuneView,
 };
+use awsm_renderer_kit_web::now_ms;
 
 /// The words and DOM knobs. `Default` is what the templates shipped.
 #[derive(Clone, Debug)]
@@ -43,8 +50,6 @@ pub struct SettingsUi {
     pub compile_text: String,
     /// `false`: no anti-aliasing menu (an app with a fixed mode).
     pub show_aa: bool,
-    /// `false`: no supersampling row.
-    pub show_supersample: bool,
     /// Escape that closes the modal or the notice stops there (a game that
     /// pauses on Escape).
     pub escape_stops: bool,
@@ -67,7 +72,6 @@ impl Default for SettingsUi {
                            after that it's cached and instant."
                 .into(),
             show_aa: true,
-            show_supersample: true,
             escape_stops: false,
         }
     }
@@ -86,6 +90,26 @@ pub struct SettingsHooks {
     pub extra_rows: Vec<Element>,
 }
 
+/// A log line sink.
+pub type LogLine = Box<dyn Fn(&str)>;
+
+/// Where the auto-tuner's moves go ([`SettingsPanel::auto_tune`]). Canvas
+/// moves need nothing: they come out of `SettingsHooks::on_resize` like any
+/// other size.
+pub struct AutoTuneHooks {
+    /// Post `SettingsToWorker::TaaScale { scale }` to the render worker
+    /// (which applies it with `apply_taa_scale`).
+    pub post_taa_scale: Box<dyn FnMut(f32)>,
+    /// A line for the console or a log (`auto-tune: resolution 140%`).
+    pub log: Option<LogLine>,
+    /// A user's resolution looks well off: the app may offer Auto
+    /// ([`SettingsPanel::use_auto`]). Once per choice.
+    pub on_advice: Option<Box<dyn FnMut(Advice)>>,
+    /// Still too slow with every lever at its floor: the app's last resort
+    /// (lighter graphics). Once.
+    pub on_struggling: Option<Box<dyn FnMut(Struggle)>>,
+}
+
 struct Dom {
     settings: Modal,
     notice: Modal,
@@ -94,9 +118,6 @@ struct Dom {
     res_label: HtmlElement,
     res_auto: HtmlButtonElement,
     res_slider: HtmlInputElement,
-    ss_label: HtmlElement,
-    ss_check: HtmlInputElement,
-    ss_slider: HtmlInputElement,
     aa_select: HtmlSelectElement,
     hint: Option<HtmlElement>,
     card: HtmlElement,
@@ -106,9 +127,9 @@ struct Inner {
     store: SettingsStore,
     config: SettingsConfig,
     resolution: ResolutionState,
-    /// The supersampling amount the checkbox turns on (the last chosen).
-    ss_amount: f64,
     aa: AaMode,
+    /// The auto-tuner, once [`SettingsPanel::auto_tune`] turned it on.
+    tuner: Option<TunePolicy>,
     /// The mode of the latest `aa-compile-start`. A `done` says what runs
     /// only when that start was for the current pick: otherwise it answers
     /// an older one (a quick second pick between TAA presets, which raise no
@@ -127,6 +148,9 @@ struct Inner {
 #[derive(Clone)]
 pub struct SettingsPanel {
     inner: Rc<RefCell<Inner>>,
+    /// The auto-tuner's hooks, apart from `inner`: they are called with no
+    /// borrow held (they may call back into the panel).
+    tune_hooks: Rc<RefCell<Option<AutoTuneHooks>>>,
 }
 
 impl SettingsPanel {
@@ -154,6 +178,8 @@ impl SettingsPanel {
             software: options.gpu.is_some_and(|gpu| gpu.is_fallback),
         };
         let size = CanvasSize::of(canvas);
+        // 0.1.6's supersampling, stored on, is the user's scale now.
+        store.migrate_supersample(&policy, size.native_w * size.native_h);
         let stored_scale = store.res_scale(&policy);
         let mut resolution = ResolutionState::new(
             policy,
@@ -169,11 +195,6 @@ impl SettingsPanel {
         // The size it was chosen at: it holds while the canvas is not much
         // bigger (one stored before 0.1.5 has none, and holds nowhere).
         .with_stored_pixels(store.res_pixels());
-        resolution.set_supersample(store.supersample(&policy));
-        let ss_amount = store
-            .supersample_amount(&policy)
-            .or_else(|| policy.clamp_supersample(policy.supersample_default))
-            .unwrap_or(policy.supersample_min());
         // The software GPU is known already: taken like a late report, so it
         // logs the same line.
         if let Some(gpu) = options.gpu {
@@ -186,7 +207,8 @@ impl SettingsPanel {
         }
         let stored_aa = store.aa_id();
         let url_aa = store.url_aa();
-        let (aa, source) = config.initial_aa(device, stored_aa.as_deref(), url_aa.as_deref());
+        let (aa, source) =
+            config.initial_aa(device, size.dpr, stored_aa.as_deref(), url_aa.as_deref());
         if let (Some(id), false) = (&url_aa, source == AaSource::Url) {
             log(&format!("?aa={id} is not one of the modes; ignored"));
         }
@@ -201,8 +223,8 @@ impl SettingsPanel {
                 store,
                 config,
                 resolution,
-                ss_amount,
                 aa,
+                tuner: None,
                 started: None,
                 show_notice,
                 log,
@@ -210,6 +232,7 @@ impl SettingsPanel {
                 on_resize: None,
                 on_anti_alias: None,
             })),
+            tune_hooks: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -229,21 +252,26 @@ impl SettingsPanel {
     }
 
     /// Whether the resolution scale is the user's (stored, or set with the
-    /// slider), or supersampling is on. An auto-tuner never moves either.
+    /// slider). An auto-tuner never moves it.
     pub fn is_user_scale(&self) -> bool {
-        let inner = self.inner.borrow();
-        inner.resolution.is_user() || inner.resolution.supersample().is_some()
+        self.inner.borrow().resolution.is_user()
     }
 
-    /// The supersampling amount, `None` while off.
-    pub fn supersample(&self) -> Option<f64> {
-        self.inner.borrow().resolution.supersample()
+    /// The top of the resolution's range here (the slider's maximum: above 1
+    /// on a display of under two device pixels per CSS pixel).
+    pub fn ceiling(&self) -> f64 {
+        self.inner.borrow().resolution.ceiling()
     }
 
-    /// What the canvas renders at, as a multiple of native (the
-    /// supersampling amount while it is on, else the resolution scale).
-    pub fn effective_scale(&self) -> f64 {
-        self.inner.borrow().resolution.effective_scale()
+    /// What an auto-tuner reads at a report.
+    pub fn tune_view(&self) -> TuneView {
+        self.inner.borrow().tune_view()
+    }
+
+    /// Whether the Settings modal is open (a good moment to raise the
+    /// resolution: the game behind it is paused).
+    pub fn is_open(&self) -> bool {
+        self.inner.borrow().dom.settings.is_open()
     }
 
     /// `devicePixelRatio` (at least 1) as of the last resize.
@@ -290,6 +318,164 @@ impl SettingsPanel {
         }
     }
 
+    /// The Auto button, pressed: forgets the user's stored choice, goes back
+    /// to the default, and the auto-tuner (if on) tunes from scratch, at once
+    /// (an app's "Use Auto" offer can call this too).
+    pub fn use_auto(&self) {
+        let changed = {
+            let mut inner = self.inner.borrow_mut();
+            inner.store.clear_res_scale();
+            let changed = inner.resolution.use_auto();
+            inner.show_scale();
+            changed
+        };
+        if changed {
+            self.emit_resize();
+        }
+        let reset_taa = {
+            let mut inner = self.inner.borrow_mut();
+            let own = inner.tune_view().taa_scale;
+            let reset = inner
+                .tuner
+                .as_mut()
+                .is_some_and(|tuner| tuner.recalibrate(now_ms()));
+            own.filter(|_| reset)
+        };
+        if self.tune_hooks.borrow().is_some() {
+            self.tune_log("Auto: tuning from scratch");
+        }
+        if let Some(scale) = reset_taa {
+            if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
+                (hooks.post_taa_scale)(scale as f32);
+            }
+        }
+    }
+
+    /// Turns the resolution auto-tuner on ([`crate::TunePolicy`]): from the
+    /// stats reports the app feeds [`Self::tune`], it moves the canvas scale
+    /// (below the default, and above native as far as the GPU has time for)
+    /// and, under TAA, TAA's render scale (through `hooks.post_taa_scale`).
+    /// It never moves the user's choice. Call [`Self::tune_ready`] when the
+    /// scene is on screen.
+    pub fn auto_tune(&self, hooks: AutoTuneHooks) {
+        self.inner.borrow_mut().tuner = Some(TunePolicy::new());
+        *self.tune_hooks.borrow_mut() = Some(hooks);
+        // Hidden, the figures mean nothing; back, they settle first.
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            let panel = self.clone();
+            on(&document, "visibilitychange", move |_| {
+                if let Some(tuner) = panel.inner.borrow_mut().tuner.as_mut() {
+                    tuner.restart(now_ms());
+                }
+            });
+        }
+    }
+
+    /// The scene is on screen (the tuner's warm-up starts; later calls are
+    /// ignored).
+    pub fn tune_ready(&self) {
+        if let Some(tuner) = self.inner.borrow_mut().tuner.as_mut() {
+            tuner.ready(now_ms());
+        }
+    }
+
+    /// A stats report's figures (skip reports that still have a `status`).
+    /// `may_raise`: a good moment for a canvas resize (between rounds, a
+    /// menu; `true` for an app without such moments). The Settings modal
+    /// being open counts as one.
+    pub fn tune(&self, summary: TuneSummary, may_raise: bool) {
+        let hidden = web_sys::window()
+            .and_then(|w| w.document())
+            .is_some_and(|d| d.hidden());
+        if hidden {
+            return;
+        }
+        let outcome = {
+            let mut inner = self.inner.borrow_mut();
+            let may_raise = may_raise || inner.dom.settings.is_open();
+            let view = inner.tune_view();
+            let Some(tuner) = inner.tuner.as_mut() else {
+                return;
+            };
+            tuner.report(now_ms(), &summary, &view, may_raise)
+        };
+        self.apply_tune(outcome);
+    }
+
+    fn tune_log(&self, line: &str) {
+        if let Some(log) = self
+            .tune_hooks
+            .borrow()
+            .as_ref()
+            .and_then(|h| h.log.as_ref())
+        {
+            log(line);
+        }
+    }
+
+    fn apply_tune(&self, outcome: TuneOutcome) {
+        if let Some(scale) = outcome.canvas {
+            if let Some(applied) = self.set_auto_scale(scale) {
+                self.tune_log(&format!(
+                    "auto-tune: resolution {}%",
+                    ResolutionPolicy::percent(applied)
+                ));
+            }
+        }
+        if let Some(scale) = outcome.taa {
+            if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
+                (hooks.post_taa_scale)(scale as f32);
+            }
+            self.tune_log(&format!(
+                "auto-tune: TAA render scale {}%",
+                ResolutionPolicy::percent(scale)
+            ));
+        }
+        if let Some(advice) = outcome.advice {
+            self.tune_log(&format!(
+                "advice: the chosen resolution {}% looks {} (about {}% fits)",
+                ResolutionPolicy::percent(advice.scale),
+                match advice.kind {
+                    AdviceKind::Slow => "too heavy",
+                    AdviceKind::Sharper => "low",
+                },
+                ResolutionPolicy::percent(advice.suggested)
+            ));
+            let hook = self
+                .tune_hooks
+                .borrow_mut()
+                .as_mut()
+                .and_then(|h| h.on_advice.take());
+            if let Some(mut hook) = hook {
+                hook(advice);
+                if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
+                    hooks.on_advice = Some(hook);
+                }
+            }
+        }
+        if let Some(struggle) = outcome.struggling {
+            self.tune_log(&format!(
+                "struggling: every lever at its floor, still over budget (GPU {}, {} fps, budget {:.1} ms)",
+                struggle
+                    .gpu_ms
+                    .map_or("n/a".to_string(), |ms| format!("{ms:.1} ms")),
+                struggle.fps.map_or("n/a".to_string(), |fps| format!("{fps:.0}")),
+                struggle.budget
+            ));
+            let hook = self
+                .tune_hooks
+                .borrow_mut()
+                .as_mut()
+                .and_then(|h| h.on_struggling.take());
+            if let Some(mut hook) = hook {
+                hook(struggle);
+                if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
+                    hooks.on_struggling = Some(hook);
+                }
+            }
+        }
+    }
+
     /// Starts following the canvas size and the controls.
     pub fn start(&self, canvas: &HtmlCanvasElement, hooks: SettingsHooks) {
         {
@@ -317,50 +503,19 @@ impl SettingsPanel {
         observe_canvas(canvas, move |size| {
             {
                 let mut inner = panel.inner.borrow_mut();
+                let before = (inner.resolution.native_pixels(), inner.resolution.dpr());
                 inner
                     .resolution
                     .resized(size.native_w, size.native_h, size.dpr);
                 inner.show_scale();
+                let after = (inner.resolution.native_pixels(), inner.resolution.dpr());
+                if before != after {
+                    if let Some(tuner) = inner.tuner.as_mut() {
+                        tuner.resized(now_ms());
+                    }
+                }
             }
             panel.emit_resize();
-        });
-
-        let (ss_check, ss_slider) = {
-            let inner = self.inner.borrow();
-            (inner.dom.ss_check.clone(), inner.dom.ss_slider.clone())
-        };
-        let panel = self.clone();
-        on(&ss_check.clone(), "change", move |_| {
-            let changed = {
-                let mut inner = panel.inner.borrow_mut();
-                let amount = ss_check.checked().then_some(inner.ss_amount);
-                let changed = inner.resolution.set_supersample(amount);
-                inner.store.set_supersample(inner.resolution.supersample());
-                inner.show_scale();
-                changed
-            };
-            if changed {
-                panel.emit_resize();
-            }
-        });
-        let panel = self.clone();
-        on(&ss_slider.clone(), "input", move |_| {
-            let changed = {
-                let mut inner = panel.inner.borrow_mut();
-                let percent = ss_slider.value().parse::<f64>().unwrap_or(f64::NAN);
-                let Some(amount) = inner.resolution.policy.clamp_supersample(percent / 100.0)
-                else {
-                    return;
-                };
-                inner.ss_amount = amount;
-                let changed = inner.resolution.set_supersample(Some(amount));
-                inner.store.set_supersample(Some(amount));
-                inner.show_scale();
-                changed
-            };
-            if changed {
-                panel.emit_resize();
-            }
         });
 
         let (slider, select) = {
@@ -377,23 +532,17 @@ impl SettingsPanel {
                 let pixels = inner.resolution.native_pixels();
                 inner.store.set_res_pixels(pixels);
                 inner.show_scale();
+                if let Some(tuner) = inner.tuner.as_mut() {
+                    tuner.user_chose(now_ms());
+                }
             }
             panel.emit_resize();
         });
         let auto = self.inner.borrow().dom.res_auto.clone();
         let panel = self.clone();
         on(&auto, "click", move |_| {
-            let changed = {
-                let mut inner = panel.inner.borrow_mut();
-                inner.store.clear_res_scale();
-                let changed = inner.resolution.use_auto();
-                inner.show_scale();
-                let _ = inner.dom.res_slider.focus();
-                changed
-            };
-            if changed {
-                panel.emit_resize();
-            }
+            panel.use_auto();
+            let _ = panel.inner.borrow().dom.res_slider.focus();
         });
         let panel = self.clone();
         on(&select.clone(), "change", move |_| {
@@ -414,6 +563,18 @@ impl SettingsPanel {
             if let Some(mut hook) = hook {
                 hook(mode);
                 panel.inner.borrow_mut().on_anti_alias = Some(hook);
+            }
+            // Another cost per pixel: the auto-tuner starts over, from the
+            // default (the worker builds the mode at its own render scale).
+            let tuned = {
+                let mut inner = panel.inner.borrow_mut();
+                inner
+                    .tuner
+                    .as_mut()
+                    .map(|tuner| tuner.mode_changed(now_ms()))
+            };
+            if tuned.is_some() {
+                panel.clear_auto_scale();
             }
         });
     }
@@ -528,27 +689,29 @@ impl SettingsPanel {
 impl Inner {
     fn show_scale(&self) {
         let percent = self.resolution.percent();
+        let ceiling = ResolutionPolicy::percent(self.resolution.ceiling());
+        // The range first: a value above the old maximum would be clamped.
+        self.dom.res_slider.set_max(&ceiling.to_string());
         self.dom.res_slider.set_value(&percent.to_string());
+        let auto = !self.resolution.has_user_choice();
         self.dom
             .res_label
-            .set_text_content(Some(&format!("Resolution — {percent}%")));
-        let auto = !self.resolution.has_user_choice();
+            .set_text_content(Some(&resolution_label(percent, auto)));
         attr(&self.dom.res_auto, "aria-pressed", &auto.to_string());
-        // Supersampling sets the resolution aside while it is on.
-        let ss = self.resolution.supersample();
-        self.dom.res_slider.set_disabled(ss.is_some());
-        self.dom.res_auto.set_disabled(ss.is_some());
-        self.dom.ss_check.set_checked(ss.is_some());
-        self.dom.ss_slider.set_disabled(ss.is_none());
-        let amount = ss.unwrap_or(self.ss_amount);
-        self.dom
-            .ss_slider
-            .set_value(&ResolutionPolicy::percent(amount).to_string());
-        let text = match ss {
-            Some(amount) => format!("Supersampling — {}%", ResolutionPolicy::percent(amount)),
-            None => "Supersampling — off".to_string(),
-        };
-        self.dom.ss_label.set_text_content(Some(&text));
+    }
+
+    fn tune_view(&self) -> TuneView {
+        let resolution = &self.resolution;
+        TuneView {
+            scale: resolution.scale(),
+            min_scale: resolution.policy.min_scale,
+            step: resolution.policy.step,
+            tune_ceiling: resolution.tune_ceiling(),
+            ceiling: resolution.ceiling(),
+            user: resolution.is_user(),
+            taa_scale: self.aa.info().taa_scale,
+            native_pixels: resolution.native_pixels(),
+        }
     }
 
     fn show_mode(&self) {
@@ -571,6 +734,18 @@ impl Inner {
         }
     }
 }
+
+/// The resolution row's label: `Resolution — Auto · 140%` (Auto while no
+/// user choice is stored). What above 100% means is the row's tooltip.
+pub(crate) fn resolution_label(percent: u32, auto: bool) -> String {
+    let auto = if auto { "Auto · " } else { "" };
+    format!("Resolution — {auto}{percent}%")
+}
+
+/// The row's tooltip (label and slider).
+const RESOLUTION_TITLE: &str = "The canvas resolution. Above 100% the canvas renders more pixels \
+     than the screen has and the browser scales them down (supersampling): smoother edges, at \
+     about the square of the scale in GPU time. Auto follows the GPU.";
 
 fn close_button(class: &str) -> HtmlElement {
     let button = el_text("button", class, "×");
@@ -597,7 +772,7 @@ fn build(
     append(&card, &el_text("h2", "", &ui.title));
 
     let res_row = el("div", "settings-row");
-    let res_label = el_text("label", "settings-label", "Resolution — 100%");
+    let res_label = el_text("label", "settings-label", &resolution_label(100, true));
     res_label.set_id("res-label");
     attr(&res_label, "for", "res-slider");
     let res_slider: HtmlInputElement = el("input", "res-slider").unchecked_into();
@@ -607,45 +782,19 @@ fn build(
     res_slider.set_max(&ResolutionPolicy::percent(policy.max_scale).to_string());
     res_slider.set_step(&((policy.step * 100.0).round().max(1.0) as u32).to_string());
     attr(&res_slider, "aria-label", "render resolution");
+    res_slider.set_title(RESOLUTION_TITLE);
+    res_label.set_title(RESOLUTION_TITLE);
     // Pressed while the resolution is wholly automatic; with a user choice
     // (holding, or outgrown and still capping it), a press goes back to it.
     let res_auto: HtmlButtonElement = el_text("button", "settings-auto", "Auto").unchecked_into();
     res_auto.set_type("button");
-    res_auto.set_title("Pick the resolution for this screen automatically");
+    res_auto.set_title(
+        "Pick the resolution automatically, and keep it fitted to this GPU (forgets your choice)",
+    );
     append(&res_row, &res_label);
     append(&res_row, &res_auto);
     append(&res_row, &res_slider);
     append(&card, &res_row);
-
-    // Supersampling: the canvas above native resolution (the browser scales
-    // it down), off by default; its amount while on.
-    let ss_row = el("div", "settings-row");
-    let ss_label = el_text("label", "settings-label", "Supersampling — off");
-    ss_label.set_id("ss-label");
-    attr(&ss_label, "for", "ss-check");
-    let ss_check: HtmlInputElement = el("input", "settings-check").unchecked_into();
-    ss_check.set_id("ss-check");
-    ss_check.set_type("checkbox");
-    attr(&ss_check, "aria-label", "supersampling");
-    ss_check.set_title(
-        "Render above the screen's resolution and scale down: smoother edges, at a \
-         much higher GPU cost (the amount squared)",
-    );
-    let ss_slider: HtmlInputElement = el("input", "res-slider").unchecked_into();
-    ss_slider.set_id("ss-slider");
-    ss_slider.set_type("range");
-    ss_slider.set_min(&ResolutionPolicy::percent(policy.supersample_min()).to_string());
-    ss_slider.set_max(
-        &ResolutionPolicy::percent(policy.supersample_max.max(policy.supersample_min()))
-            .to_string(),
-    );
-    ss_slider.set_step(&((policy.supersample_step * 100.0).round().max(1.0) as u32).to_string());
-    attr(&ss_slider, "aria-label", "supersampling amount");
-    append(&ss_row, &ss_label);
-    append(&ss_row, &ss_check);
-    append(&ss_row, &ss_slider);
-    set_shown(&ss_row, ui.show_supersample);
-    append(&card, &ss_row);
 
     let aa_row = el("div", "settings-row");
     let aa_label = el_text("label", "settings-label", "Anti-aliasing");
@@ -716,9 +865,6 @@ fn build(
         res_label,
         res_auto,
         res_slider,
-        ss_label,
-        ss_check,
-        ss_slider,
         aa_select,
         hint,
         card,

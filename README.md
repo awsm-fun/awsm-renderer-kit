@@ -5,16 +5,16 @@ app used to copy by hand, in one place:
 
 | Piece | What it is |
 |---|---|
-| `awsm-renderer-settings` (crate) | Anti-aliasing modes (Off, SMAA, MSAA 4×, TAA, TAA Quality / Balanced / Performance), defaults per device class, the resolution policy, storage and URL flags, applying a mode to the renderer behind a "compiling pipelines" overlay, the GPU probe, the settings messages, and a web-sys Settings panel |
+| `awsm-renderer-settings` (crate) | Anti-aliasing modes (Off, SMAA, MSAA 4×, TAA, TAA Quality / Balanced / Performance), defaults per device class and display density, the resolution policy (above native on a ~1x display), the resolution auto-tuner, storage and URL flags, applying a mode to the renderer behind a "compiling pipelines" overlay, the GPU probe, the settings messages, and a web-sys Settings panel |
 | `awsm-renderer-stats` (crate) | The stats panel's numbers: a worker-side collector (frame windows, warm-up, EMA, refresh rate, missed frames, frame budget, renderer CPU scopes and GPU passes), a serde `FrameReport` with app sections, and a web-sys panel that shows it |
 | `awsm-renderer-kit-web` (crate, internal) | localStorage, URL flags, `postMessage` and DOM helpers both crates share |
-| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
+| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `tune.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
 
 Built for awsm-renderer **0.46.0**. MIT OR Apache-2.0.
 
 Contents: [The shape](#the-shape) · [API](#api) · [Protocol](#protocol) ·
 [Depending on it](#depending-on-it) · [How to adopt](#how-to-adopt) ·
-[An auto-tuner](#an-auto-tuner) ·
+[An auto-tuner](#an-auto-tuner) · [Above native](#above-native) ·
 [TAA and the resolution setting](#taa-and-the-resolution-setting) ·
 [Decisions](#decisions) · [Working on the kit](#working-on-the-kit)
 
@@ -44,15 +44,18 @@ probe_gpu  ─┐
 apply_anti_aliasing                 ◀───────────── anti-alias {mode}
   aa-compile-start/-progress/-done ──────────────▶  compile overlay
 canvas resize                       ◀───────────── resize {width, height}
+apply_taa_scale                     ◀───────────── taa-scale {scale}   (the auto-tuner, under TAA)
 StatsCollector (every frame)        ◀───────────── stats-view {shown, open}   (on change)
                                     ◀───────────── stats-page {gaps, page, frames}   (1 Hz)
-  stats {FrameReport} (≈1 Hz) ───────────────────▶  StatsPanel / stats.js: shows it
+  stats {FrameReport} (≈1 Hz) ───────────────────▶  StatsPanel / stats.js: shows it;
+                                                    the auto-tuner reads its summary
 ```
 
-The worker owns the words and numbers; the JS page is a view. The one piece
-of policy the page runs itself is the resolution formula (the canvas size is
-a page fact), and its JS twin is tested against the same fixture as the Rust
-(`fixtures/resolution.json`, generated from the policy the templates shipped).
+The worker owns the words and numbers; the JS page is a view. The policy the
+page runs itself is the resolution formula (the canvas size is a page fact)
+and the auto-tuner (it moves that size), and their JS twins are tested
+against the same fixtures as the Rust (`fixtures/resolution.json`, generated
+from the policy the templates shipped; `fixtures/tune.json`).
 
 ## API
 
@@ -63,14 +66,16 @@ Core:
 | Item | |
 |---|---|
 | `AaMode` | `Off`, `Smaa`, `Msaa`, `Taa`, `TaaQuality` (0.67), `TaaBalanced` (0.58), `TaaPerformance` (0.5). `ALL`, `id()` / `from_id()` (`off`, `smaa`, `msaa`, `taa`, `taa-quality`, `taa-balanced`, `taa-performance`; serde uses the id), `label()`, `description()`, `is_taa()`, `taa_render_scale()`, `info()` |
-| `AaDefaults { desktop, coarse, software }` | default `Taa` / `Off` / `Off`; `pick(DeviceClass)` (software, then coarse, then desktop) |
+| `AaDefaults { desktop, coarse, software }` | default `Taa` / `Off` / `Off`; `pick(DeviceClass)` (software, then coarse, then desktop), `pick_at(DeviceClass, dpr)` (an upscaling preset as the desktop default is plain `Taa` under `UPSCALE_MIN_DPR`, 1.5: `density_default(mode, dpr)`) |
 | `DeviceClass { coarse, software }` | |
-| `SettingsConfig { modes, defaults, resolution }` | `Default` = all seven modes, the defaults above, the shared policy; `offers`, `parse`, `default_for`, `initial_aa(device, stored, url) -> (AaMode, AaSource)` |
-| `ResolutionPolicy` | `min_scale` 0.5, `max_scale` 1.0, `step` 0.05, `pixel_budget` 2.8 MP, `min_effective_dpr` 1, `coarse_start` 0.6, `software_start` `Some(0.5)`, `max_texture` 8192; `cap`, `auto_scale`, `default_scale(css_w, css_h, dpr, device)`, `backing_size(native_w, native_h, scale, max_texture)`, `parse_stored` / `format_stored` (`"0.80"`), `percent`, `from_percent` |
-| `ResolutionState` | the page's state: `new`, `resized`, `gpu_info`, `set_percent`, `backing`, `scale`, `percent`, `is_user`, `auto_scale`, `dpr`, `cap`; for an app's auto-tuner `set_auto_scale`, `clear_auto_scale`, `scale_for`, `is_auto_tuned` ([below](#an-auto-tuner)) |
+| `SettingsConfig { modes, defaults, resolution }` | `Default` = all seven modes, the defaults above, the shared policy; `offers`, `parse`, `default_for(device, dpr)`, `initial_aa(device, dpr, stored, url) -> (AaMode, AaSource)` |
+| `ResolutionPolicy` | `min_scale` 0.5, `max_scale` 1.0 (the default's ceiling), `step` 0.05, `pixel_budget` 2.8 MP, `min_effective_dpr` 1, `coarse_start` 0.6, `software_start` `Some(0.5)`, `max_texture` 8192, `max_effective_dpr` 2.0 ([above native](#above-native)); `cap`, `ceiling(native_w, native_h, dpr, max_texture, device)`, `scale_limit`, `floor_to_step`, `auto_scale`, `default_scale(css_w, css_h, dpr, device)`, `backing_size(native_w, native_h, scale, max_texture)`, `parse_stored` / `format_stored` (`"0.80"`), `percent`, `from_percent` |
+| `ResolutionState` | the page's state: `new`, `resized`, `gpu_info`, `set_percent`, `use_auto`, `backing`, `scale`, `percent`, `is_user`, `auto_scale`, `dpr`, `cap`, `ceiling` (the slider's top), `tune_ceiling` (an auto-tuner's); for an auto-tuner `set_auto_scale`, `clear_auto_scale`, `scale_for`, `is_auto_tuned` ([below](#an-auto-tuner)) |
 | `migrate_legacy_aa(msaa, smaa)` | the Rust v1 projects' pre-0.42 `awsm_msaa` / `awsm_smaa` keys, as they migrated them |
 | `show_quality_notice(device, stored_scale, stored_aa)` | |
 | `retune_target(mode) -> RetuneLever { CanvasScale, TaaRenderScale }` | which lever an auto-tuner moves |
+| `TunePolicy` | the auto-tuner's policy, pure and clock-free: `ready`, `report(now, &TuneSummary, &TuneView, may_raise) -> TuneOutcome { canvas, taa, advice, struggling }`, `resized`, `user_chose`, `mode_changed`, `recalibrate`, `restart`; `frame_budget`, the constants (`GPU_AIM`, `GPU_OVER`, `RAISE_FIXED_SHARE`, …) ([below](#an-auto-tuner)) |
+| `AaModeInfo { id, label, description, taa_scale }` | a menu entry; `taa_scale` (`taaScale`) is the mode's own TAA render scale |
 | `SettingsToPage`, `SettingsToWorker`, `SettingsOptions`, `GpuInfo`, `InitSettings`, `KIT_VERSION` | the protocol, below |
 
 `renderer` feature (worker side):
@@ -80,6 +85,7 @@ Core:
 | `AaMode::to_anti_aliasing()` / `AaMode::from_anti_aliasing(&AntiAliasing)` | the renderer's constructors (`none`, `smaa`, `msaa4`, `taa(TaaConfig::native() / preset(..))`); back to the closest mode |
 | `apply_anti_aliasing(renderer, mode, on_event) -> Result<(), String>` | `set_anti_aliasing`, then `commit_load` with `LoadingStats::phase_label()` as progress when the structure changed (none between TAA presets; also after the renderer's own TAA → MSAA fallback, whose pipelines need it); `on_event(AaCompileEvent::{Start {mode, compiles}, Progress {message}, Done {ok, error, mode, taa_fallback}})`, `Done` always. `SettingsToPage::from(event)` is the message |
 | `probe_gpu() -> GpuInfo` | the worker's own lightweight `requestAdapter`: `is_fallback`, `max_texture_dim` |
+| `apply_taa_scale(renderer, scale) -> Result<Option<f32>, String>` | the auto-tuner's `taa-scale`: `set_taa_render_scale` (no compile, history kept); `Ok(None)` without TAA. Call it from the frame loop, not while an `anti-alias` is pending (drop a pending `taa-scale` when one arrives) |
 | `post_to_page(&msg)` | serialize and post from a dedicated worker |
 | `SettingsToWorker::from_js(&JsValue)` | `None` for a message that is not the kit's |
 
@@ -89,8 +95,9 @@ before `load_scene_for_player`).
 
 `web` feature (page side): `SettingsStore::new(prefix)` with
 `with_reset_keys(..)`, `with_legacy_aa_keys(..)`, `res_scale` /
-`set_res_scale`, `res_pixels` / `set_res_pixels` / `clear_res_scale`, `supersample` /
-`supersample_amount` / `set_supersample`, `aa` / `aa_id` / `set_aa`, `get_bool` / `set_bool`,
+`set_res_scale`, `res_pixels` / `set_res_pixels` / `clear_res_scale`,
+`migrate_supersample` (0.1.6's `ss` → the user's scale; the panel calls it),
+`aa` / `aa_id` / `set_aa`, `get_bool` / `set_bool`,
 `migrate_legacy_aa`, `reset_if_asked`, `reset_keys`, `url_aa`;
 `observe_canvas(canvas, FnMut(CanvasSize))`, `CanvasSize::of(canvas)`;
 `SettingsToPage::from_js`; `fullscreen::install(Some(&button),
@@ -101,7 +108,10 @@ FullscreenHooks { key, on_change })`, `fullscreen::toggle()`,
 `.start(canvas, SettingsHooks { on_resize, on_anti_alias, open_button, extra_rows })`,
 `.backing()`, `.aa()`, `.scale()`, `.open()`, `.close()`, `.ready()`,
 `.handle(&SettingsToPage)`, `.handle_js(&JsValue) -> bool`,
-`.is_user_scale()`, `.dpr()`, `.set_auto_scale(scale)`, `.clear_auto_scale()`. `SettingsUi`
+`.is_user_scale()`, `.dpr()`, `.ceiling()`, `.is_open()`, `.use_auto()` (the Auto button),
+`.set_auto_scale(scale)`, `.clear_auto_scale()`, `.tune_view()`; the auto-tuner
+`.auto_tune(AutoTuneHooks { post_taa_scale, log, on_advice, on_struggling })`,
+`.tune_ready()`, `.tune(TuneSummary, may_raise)` ([An auto-tuner](#an-auto-tuner)). `SettingsUi`
 holds the words and knobs (`title`, `hint`, `close_class`, notice and
 overlay text, `show_aa`, `escape_stops`).
 
@@ -148,7 +158,13 @@ settings.backing(); settings.aa(); settings.scale();
 settings.start({ onResize({ width, height }), onAntiAlias(id), openButton, extraRows: () => [els] });
 settings.handleMessage(msg);   // → true for the kit's settings messages
 settings.ready(); settings.open(); settings.close();
-settings.isUserScale(); settings.dpr(); settings.setAutoScale(scale); settings.clearAutoScale();
+settings.isUserScale(); settings.dpr(); settings.ceiling(); settings.isOpen(); settings.useAuto();
+settings.setAutoScale(scale); settings.clearAutoScale(); settings.tuneView();
+
+import { Tuner } from './kit/tune.js';
+const tuner = new Tuner({ settings, post, log, onAdvice, onStruggling });   // attaches to settings
+tuner.ready();                        // the scene is on screen
+tuner.report(statsMessage, mayRaise); // each `stats` report (mayRaise defaults to true)
 
 const stats = installStats({ prefix, panel, button, post, onHelp, pagePart, appSections, sectionRows, shown });
 stats.handleMessage(msg);      // → true for `stats`
@@ -160,8 +176,9 @@ installFullscreen({ button, key: 'KeyF', onChange(active) {} });
 ```
 
 `settings.js` also exports the policy functions (`ResolutionState`,
-`autoScale`, `defaultScale`, `backingSize`, `initialAa`, …) and
-`SETTINGS_UI`, the default words. `kit-web.js` exports `KIT_VERSION`;
+`autoScale`, `defaultScale`, `backingSize`, `scaleCeiling`, `initialAa`,
+`pickDefaultAt`, …) and `SETTINGS_UI`, the default words; `tune.js` exports
+`TunePolicy` (the crate's twin), `frameBudget` and the constants. `kit-web.js` exports `KIT_VERSION`;
 `Settings` warns in the console when the worker's `kitVersion` (in
 `settings-options`) differs, i.e. when the crates' tag and the synced JS
 are out of step.
@@ -191,7 +208,7 @@ serde-wasm-bindgen).
 
 | Direction | `type` | Fields |
 |---|---|---|
-| worker → page | `settings-options` | `modes: [{id, label, description}]`, `defaults: {desktop, coarse, software}`, `resolution: {minScale, maxScale, step, pixelBudget, minEffectiveDpr, coarseStart, softwareStart, maxTexture}`, `gpu: {isFallback, maxTextureDim} \| null`, `kitVersion` |
+| worker → page | `settings-options` | `modes: [{id, label, description, taaScale}]`, `defaults: {desktop, coarse, software}`, `resolution: {minScale, maxScale, step, pixelBudget, minEffectiveDpr, coarseStart, softwareStart, maxTexture, maxEffectiveDpr}`, `gpu: {isFallback, maxTextureDim} \| null`, `kitVersion` |
 | worker → page | `gpu-info` | `isFallback`, `maxTextureDim` (for apps that probe later; also inside `settings-options`) |
 | worker → page | `aa-compile-start` | `mode`, `label`, `compiles` (false between TAA presets: no overlay) |
 | worker → page | `aa-compile-progress` | `message` |
@@ -199,15 +216,17 @@ serde-wasm-bindgen).
 | worker → page | `stats` | a `FrameReport` |
 | page → worker | `anti-alias` | `mode` |
 | page → worker | `resize` | `width`, `height` |
+| page → worker | `taa-scale` | `scale` (the auto-tuner's TAA render scale; 0.1.8) |
 | page → worker | `stats-view` | `shown`, `open: [groupId]` |
 | page → worker | `stats-page` | `gaps: [ms]`, `page: [{name, ms}]`, `frames` |
 
 The app's `init` carries the canvas and its own fields; it adds `width`,
 `height` and `aa` (the mode id) — `InitSettings`.
 
-Storage (all under the app's prefix): `res_scale` (`"0.80"`), `res_pixels` (the canvas's native pixels when it was chosen), `ss` (the supersampling amount while it is on, `"1.50"`), `ss_amount` (the last amount chosen), `aa` (the id),
-`stats` (`"1"`/`"0"`), `stats_open_<group>`. URL: `?reset` clears exactly
-those (plus registered keys); `?aa=<id>` overrides the mode for the session,
+Storage (all under the app's prefix): `res_scale` (`"0.80"`, `"1.40"`), `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the id),
+`stats` (`"1"`/`"0"`), `stats_open_<group>`. 0.1.6's `ss` / `ss_amount` are
+migrated once (an `ss` becomes `res_scale`) and removed. URL: `?reset` clears
+exactly those (plus registered keys); `?aa=<id>` overrides the mode for the session,
 unstored.
 
 ## Depending on it
@@ -375,10 +394,10 @@ Seven projects adopted v0.1.1; each is a worked example of one shape:
   patch and notice wording; the Settings checkbox for stats is an
   `extraRows` row calling `stats.setOpen`; `settings.open()` serves the
   title and pause menus; its renderer `Pacing` feeds
-  `FrameInput { interval, paced_skips }`. The auto-tuner uses
-  `setAutoScale` / `clearAutoScale` under non-TAA modes and a game message
-  (`taa-scale` → `set_taa_render_scale`) under TAA, reading
-  `stats.lastReport().summary` ([An auto-tuner](#an-auto-tuner)). Its game
+  `FrameInput { interval, paced_skips }`. Its auto-tuner became the kit's
+  in 0.1.8 ([An auto-tuner](#an-auto-tuner)); the game keeps the hooks
+  (Lite graphics on `onStruggling`, an advice banner, `mayRaise` between
+  rounds). Its game
   keys (`muted`, `best`, `learned`) are no longer cleared by `?reset`; pass
   `extraKeys` to `resetSettingsIfAsked` for any game *option* that should
   be.
@@ -421,79 +440,151 @@ Seven projects adopted v0.1.1; each is a worked example of one shape:
 
 ## An auto-tuner
 
-An app that adjusts the resolution itself (Dreidel Derby's GPU auto-tuner)
-asks `retune_target(mode)` which lever applies:
+The kit's resolution auto-tuner (0.1.8; it began as Dreidel Derby's): the
+policy is `TunePolicy` in the crate's core (pure, clock-free, unit-tested)
+and its twin in `js/tune.js`, run against the same sequences
+(`fixtures/tune.json`). The page adapters wire it to the Settings: `Tuner`
+in `js/tune.js`, `SettingsPanel::auto_tune` in the crate.
 
-- **`CanvasScale`** (no TAA): `settings.setAutoScale(scale)` /
-  `SettingsPanel::set_auto_scale`. Ignored while the scale is the user's
-  (`isUserScale()`); clamped to the range and the device ceiling and taken
-  as given otherwise (the tuner keeps its own stepping and floors);
-  remembered as **canvas pixels**, so a window resize keeps about as many
-  (`scaleFor`, rounded down to the step, not below the minimum effective
-  pixel ratio); forgotten on a new pixel ratio (another display) and when
-  the user moves the slider; never stored. `clearAutoScale()` goes back to
-  the policy's default (call it when the cost per pixel changes, e.g. on an
-  anti-aliasing change). Feed the tuner from `stats.lastReport().summary`
-  (`gpuMs`, `fps`, `refreshMs`, `frameInterval`).
-- **`TaaRenderScale`** (TAA): `AwsmRenderer::set_taa_render_scale` in the
-  worker, through a message of the app's own (below).
+**What it holds to: at least 60 fps with headroom, then the sharpest picture
+that fits.** From each stats report (`summary`: `gpuMs`, `fps`, `refreshMs`;
+reports with a `status` are skipped):
+
+- **Budget**: one refresh, two on a display of 110 Hz or more (an app halves
+  its frame rate there rather than miss refreshes); a refresh slower than
+  60 Hz is never believed (a GPU that cannot keep up holds the page's own
+  frames back too: a phone at 25 fps measures 25 Hz).
+- **Lower** after two reports over 92% of the budget, to 80% of it, as if
+  the cost went with the pixel count (it does not quite, so it errs low).
+  Without GPU timing: two reports under 85% of the frame rate, 10% lower.
+- **Raise** when the cost at the raised scale, predicted with a fixed share
+  of the frame that does not depend on the pixels, stays within 80%; only
+  for a gain worth a resize (10%, or two steps if less); only at a good
+  moment (`mayRaise` / `may_raise`, e.g. between rounds or on a title
+  screen; the Settings modal open counts as one), because a canvas resize
+  hitches and resets TAA's history. The fixed share is learned from the
+  reports either side of a canvas move (same TAA scale, same kind of moment,
+  within 30 s), else 40% (measured: Dreidel Derby, M1 Max, 1536x864). A
+  scale that went over budget is not raised to again until the canvas size,
+  the mode or the Auto button starts over, so it cannot oscillate. (Not "only
+  under 62%": a ~1x title at 10.66 ms of a 16.68 ms budget never raised that
+  way, though 140% fit.)
+- **Levers**, under a TAA mode: a canvas above native comes down to native
+  first; then TAA's internal render scale, from the mode's own down to 50%
+  (`taa-scale` → `apply_taa_scale`: no compile, history kept); then the
+  canvas below native. Raising reverses that. So the canvas is never
+  stretched below native while TAA still has a lever. Without TAA the
+  canvas is the only lever.
+- **Steps**: the first move after start (and after Auto or a mode change)
+  goes straight to where the figures point; later ones move at most 15%.
+  Nothing is judged for 2.5 s after `ready`, nor for 3 s after a change, nor
+  while the page is hidden.
+- **The user's choice is never moved** (below). If the figures say it is
+  well off (over 92%; or under 62% with 15% more scale to gain, at a good
+  moment), `onAdvice({ kind: 'slow' | 'sharper', scale, suggested })` hears
+  it after three such reports, once per choice: offer `settings.useAuto()`.
+- **The last resort**: every lever at its floor (canvas and TAA at 50%) and
+  the frame still missing the budget for 8 reports in a row:
+  `onStruggling({ gpuMs, fps, budget })`, once (Dreidel Derby switches to
+  Lite graphics).
+
+Wiring, JS page (the Settings tell the tuner about resizes, slider moves,
+mode changes and Auto themselves):
+
+```js
+const tuner = new Tuner({ settings, post: (msg) => worker.postMessage(msg), onAdvice, onStruggling });
+// the worker's messages:
+if (stats.handleMessage(msg)) tuner.report(msg, mayRaise);   // mayRaise: default true
+// the scene is on screen:
+tuner.ready();
+```
+
+Rust page: `settings.auto_tune(AutoTuneHooks { post_taa_scale: Box::new(|scale|
+post(SettingsToWorker::TaaScale { scale })), log, on_advice, on_struggling })`,
+`settings.tune_ready()` with the scene, and after each stats message
+(`stats.handle_js(..)`): `settings.tune(TuneSummary { gpu_ms, fps,
+refresh_ms }, may_raise)` from `stats.last_report()` when its `status` is
+`None`. Worker: on `SettingsToWorker::TaaScale { scale }` keep the latest
+and apply it in the frame loop with `apply_taa_scale` (drop it on an
+`anti-alias`).
+
+An app with a tuner of its own can still drive the levers directly:
+`retune_target(mode)` says which applies; `setAutoScale` /
+`SettingsPanel::set_auto_scale` (ignored for a user's scale, clamped to
+`tune_ceiling`, remembered as canvas pixels across resizes, forgotten on a
+new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
 
 ## The default resolution and the user's choice
 
 - The default is the policy's (the pixel budget, the device class), worked
-  out again on every resize; an app's auto-tuner may move it.
-- Settings marks it with the Auto button pressed. Dragging the slider makes
-  it the user's: stored (`res_scale`) with the canvas's native pixels at
-  that moment (`res_pixels`), and no auto-tuner moves it.
+  out again on every resize, and never above native; the auto-tuner moves it
+  from there.
+- Settings marks it with the Auto button pressed, and the label says what
+  it is: "Resolution — Auto · 140%" (the row's tooltip says what above 100%
+  means). Dragging the slider
+  makes it the user's: stored (`res_scale`) with the canvas's native pixels
+  at that moment (`res_pixels`), and no auto-tuner moves it ("Resolution —
+  140%").
 - **The choice holds near the size it was made at:** while the canvas has at
   most `USER_SCALE_GROWTH` (1.25) times those pixels. A smaller canvas is
   cheaper, so it always holds. On a much bigger one (fullscreen, a larger
   screen, an embed opened full size) the choice no longer says what it costs:
   the default applies, or the choice if that is lower (never heavier than
   either), and Auto shows pressed. Back near its size, the choice returns.
+  A choice above native holds only up to the current ceiling (150% chosen on
+  a 1x display is 100% on a dense one).
 - **Auto** (the `.settings-auto` button beside the slider, `aria-pressed`
-  while automatic) forgets the choice when pressed: both keys go, the
-  default and any auto-tuner take over again.
+  while automatic; `useAuto()` / `use_auto()`): a press, pressed or not,
+  forgets the choice (both keys go), goes back to the default, and the
+  auto-tuner tunes from scratch at once: TAA back at the mode's own scale,
+  an unbounded first move, allowed to raise without waiting for a good
+  moment (the user asked).
 - A scale stored before 0.1.5 has no `res_pixels` and holds nowhere, so such
   a load starts from the default.
 
-## Supersampling
+## Above native
 
-An opt-in third lever (0.1.6), for a display whose pixels are big enough
-that even good anti-aliasing reads as stepped (a 1x external monitor): the
-canvas renders **above** native resolution and the browser scales it down.
+0.1.6 had a separate, opt-in Supersampling row; 0.1.8 folds it into the
+Resolution row, which the auto-tuner drives like everything else. On a
+display whose pixels are big enough that even good anti-aliasing reads as
+stepped (a 1x monitor: an object ~100 pixels across stair-steps at one
+sample per screen pixel, whatever TAA does), the canvas renders **above**
+native and the browser scales it down.
 
-- Settings gets a **Supersampling** row: a checkbox (`#ss-check`,
-  `.settings-check`, off by default) and an amount slider (`#ss-slider`,
-  class `res-slider`, 125–200% in 25% steps) labelled `#ss-label`
-  ("Supersampling — 150%" / "— off"). `SettingsUi::show_supersample` /
-  `showSupersample: false` hides it.
-- While it is on, the canvas is native × the amount; the resolution slider
-  and Auto are disabled (the resolution scale is kept for when it goes off).
-  Off, nothing differs from 0.1.5.
-- It is the user's choice: an auto-tuner never moves it, nor the resolution
-  scale while it is on (`set_auto_scale` returns nothing; `is_user_scale` is
-  true). It costs about the amount squared in GPU time per frame (200% is
-  four times the pixels), which the user sees in the frame rate.
-- The policy's `supersample_max` (2.0), `supersample_step` (0.25) and
-  `supersample_default` (1.5, the amount the checkbox first turns on); a
-  policy from an older worker deserializes with those. `ResolutionState::
-  set_supersample(Option<f64>)`, `supersample()`, `effective_scale()`;
-  `SettingsPanel::supersample()` / `effective_scale()` (JS: `supersample()`,
-  `effectiveScale()`).
-- The canvas never exceeds the GPU's largest texture: the backing size is
-  clamped as before.
+- **The range** is `min_scale ..= ceiling`: enough for `max_effective_dpr`
+  (2) device pixels per CSS pixel, rounded down to the step, within
+  `max_texture` on the longer side, never below `max_scale`: 200% at a ratio
+  of 1, 160% at 1.25, 130% at 1.5, 100% at 2 and above (dense displays are
+  unchanged). A touch device or a software GPU gets no room above native.
+  The slider's maximum follows it (it changes with the display).
+- **The default stays at most native** (the pixel budget's first guess, as
+  before). Only a GPU measured to have the time gets more: the auto-tuner
+  may go up to `tune_ceiling`, the ceiling held to the pixel budget too
+  (`sqrt(pixel_budget / native pixels)`); a user's choice may go to the full
+  ceiling.
+- It costs about the scale squared in GPU time (Dreidel Derby on an M1 Max,
+  1536x864: 100% 8.1 ms, 140% 11.4, 150% 12.6, 200% 22).
+- A stored 0.1.6 `ss` amount becomes the user's scale (`res_scale`, with this
+  canvas's `res_pixels`) once, and `ss` / `ss_amount` go.
 
 ## TAA and the resolution setting
 
 - The resolution slider keeps its meaning: the **output** canvas size. TAA
   presets scale the renderer's internal render size on top of it (TAA
-  Quality at 80% shades 0.8 × 0.67 of the width).
+  Quality at 80% shades 0.8 × 0.67 of the width; plain TAA at 140% shades
+  1.4 of the width and the browser scales the result down).
+- **Upscaling presets need a dense display.** On a desktop under
+  `UPSCALE_MIN_DPR` (1.5) device pixels per CSS pixel the default is plain
+  TAA even when the app's desktop default is a preset (`AaDefaults::pick_at`,
+  JS `pickDefaultAt`): on a ~1x screen 67% is under one rendered pixel per
+  CSS pixel, and the screen has a quarter of a dense one's pixels, so native
+  TAA costs little more. A stored choice or `?aa=` is the user's and is kept.
 - A canvas size change changes TAA's output size, which resets its history
   (one frame without anti-aliasing). Fine for a user's drag; an auto-tuner
   under TAA should move `AwsmRenderer::set_taa_render_scale` instead (sync,
   no compile, no history reset; step every few seconds at most, with
-  hysteresis). `retune_target(mode)` says which lever applies.
+  hysteresis): the kit's auto-tuner does (`taa-scale`). `retune_target(mode)`
+  says which lever applies.
 - Switching between TAA presets needs no pipeline (`compiles: false`): no
   overlay. Switching into or out of TAA compiles once per direction; the
   renderer caches the pipelines afterwards.
@@ -539,15 +630,28 @@ The spec left these to the kit; this is what it does and why.
 - **`?aa=` that names no offered mode** is ignored with a log line.
 - **Coarse-pointer defaults** are unchanged (Off at 60%); software GPU is
   Off at 50%; desktop is TAA native.
+- **One Resolution row** (0.1.8): above native is the same lever as below
+  it, so it is one slider and one Auto, and the auto-tuner moves the whole
+  range. The default stays at most native; only measured GPU time buys more.
+  `max_effective_dpr` (2: what a dense display has) is the ceiling's
+  measure, the twin of `min_effective_dpr`, rather than a fixed 200%.
+- **The auto-tuner lives in the kit** with its policy in the core (pure,
+  fixture-tested in both twins) and thin page adapters; the app keeps its
+  hooks (`mayRaise`, `onAdvice`, `onStruggling`, the log). It raises by the
+  predicted cost, not by a low reading, and remembers what failed, so it
+  settles instead of oscillating between a title screen and play.
+- **The density rule for the AA default** moved from Dreidel Derby into
+  `AaDefaults::pick_at`, so every app with an upscaling default gets it.
 
 ## Working on the kit
 
 ```sh
 scripts/check.sh                       # fmt, cargo test, node tests, clippy (wasm + native), wasm check per feature set
-node --test js/test/*.test.mjs         # the JS twins against fixtures/resolution.json
+node --test js/test/*.test.mjs         # the JS twins against fixtures/resolution.json and fixtures/tune.json
 scripts/ui-harness.sh <out-dir> [port] # the Rust panels on a page with fake data (examples/ui-harness)
 ```
 
 Changing the policy: change the Rust, regenerate or extend
-`fixtures/resolution.json`, mirror the change in `js/settings.js`, run both
+`fixtures/resolution.json` (or `fixtures/tune.json` for the auto-tuner),
+mirror the change in `js/settings.js` / `js/tune.js`, run both
 test suites, then bump the version and the CHANGELOG.

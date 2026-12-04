@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.1.8
+
+One Resolution row that goes above native, and the auto-tuner in the kit.
+Breaking for an app that used 0.1.6's supersampling API, matches
+`SettingsToWorker` exhaustively, or calls `initial_aa` / `default_for`.
+
+- **One Resolution row, above native on a ~1x display.** The Supersampling
+  row (0.1.6) is gone: the resolution scale's range is now `min_scale ..=
+  ceiling`, enough for `max_effective_dpr` (2) device pixels per CSS pixel:
+  200% at a ratio of 1, 160% at 1.25, 100% (unchanged) at 2; within
+  `max_texture`; none above native on a touch device or a software GPU.
+  The slider's maximum follows the display. The default stays at most
+  native; an auto-tuner may go above it within the pixel budget
+  (`ResolutionState::tune_ceiling`), a user's choice to the full `ceiling`.
+  The label says what is in effect: "Resolution — Auto · 140%"; the row's
+  tooltip says what above 100% means. `ResolutionPolicy::max_effective_dpr` (serde default 2;
+  replaces `supersample_max` / `_step` / `_default`), `ceiling`,
+  `scale_limit`, `floor_to_step`; `clamp` now allows up to `scale_limit`.
+  Removed: `ResolutionState::{supersample, set_supersample,
+  effective_scale}`, `SettingsStore::{supersample, supersample_amount,
+  set_supersample}`, `SettingsPanel::{supersample, effective_scale}`,
+  `SettingsUi::show_supersample` (JS: the same, and `showSupersample`).
+  A stored `ss` becomes the user's scale once (`migrate_supersample` /
+  `migrateSupersample`), and `ss` / `ss_amount` go; `?reset` still clears
+  them.
+- **The resolution auto-tuner** (Dreidel Derby's, generalized): `TunePolicy`
+  in the core (pure; `fixtures/tune.json` for both twins), `js/tune.js`
+  (`TunePolicy`, `Tuner`), and `SettingsPanel::auto_tune` /
+  `tune` / `tune_ready` (`AutoTuneHooks`). Holds at least 60 fps with
+  headroom (80% of a one-refresh budget, two on 110 Hz+, never slower than
+  60 Hz), lowers after two reports over 92%, raises when the predicted cost
+  at the raised scale fits (fixed-cost share learned from the reports around
+  a canvas move, else 40%) for a gain of ~10%, at a good moment, and never
+  back to a scale that failed. Under TAA: canvas above native first, then
+  TAA's render scale, then the canvas below native. Hooks: `mayRaise`,
+  `onAdvice`, `onStruggling`, a log line.
+- **Auto re-tunes.** The Auto button (`useAuto()` / `use_auto()`, also for
+  an app's own offer) forgets the stored choice, goes back to the default
+  and has the auto-tuner start from scratch at once (TAA at the mode's own
+  scale, an unbounded first move, allowed to raise straight away).
+  `Settings` / `SettingsPanel` tell the tuner about resizes, slider moves
+  and mode changes themselves; `isOpen()` / `is_open()`, `ceiling()`,
+  `tuneView()` / `tune_view()`.
+- **`taa-scale`** is a kit message: `SettingsToWorker::TaaScale { scale }`;
+  `apply_taa_scale(renderer, scale)` (`renderer` feature) applies it.
+  `AaModeInfo::taa_scale` (`taaScale` in `settings-options`) carries each
+  mode's own render scale.
+- **The AA default by display density.** An upscaling TAA preset as the
+  desktop default becomes plain TAA under `UPSCALE_MIN_DPR` (1.5)
+  (`AaDefaults::pick_at`, `density_default`; JS `pickDefaultAt`), as Dreidel
+  Derby did by hand. `SettingsConfig::default_for(device, dpr)` and
+  `initial_aa(device, dpr, stored, url)` take the ratio (JS `initialAa`'s
+  fifth argument, default 1.5: no change).
+
 ## 0.1.7
 
 Needs awsm-renderer 0.46.9.

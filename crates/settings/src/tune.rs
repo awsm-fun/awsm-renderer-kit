@@ -1,0 +1,1004 @@
+//! The resolution auto-tuner's policy: from the stats reports (GPU time per
+//! frame, frame rate, refresh period), which lever to move and how far. Pure
+//! and clock-free (the caller passes `now`), so it is unit-tested natively,
+//! and its JS twin (`js/tune.js`, `TunePolicy`) runs the same steps against
+//! the same fixture (`fixtures/tune.json`). The page adapters wire it to the
+//! Settings: [`crate::SettingsPanel::auto_tune`] here, `Tuner` in `js/tune.js`.
+//!
+//! **What it is for: at least 60 fps, with headroom, and then the sharpest
+//! picture that fits.** A frame over budget is worse than a softer one
+//! (queued frames are input lag), so it lowers as soon as the figures say
+//! so, and raises only when a model of the cost says the raised picture
+//! still fits, at a moment the app says a hitch is fine.
+//!
+//! - **The budget** is one refresh, or two on a display of 110 Hz or more,
+//!   where an app halves its frame rate rather than miss refreshes
+//!   ([`FAST_DISPLAY_MS`]). A refresh slower than 60 Hz is never believed:
+//!   a GPU that cannot keep up holds the page's own frames back too (Safari
+//!   and Chrome on phones both do), so a phone drawing 25 fps measures its
+//!   display as 25 Hz and would meet that "budget".
+//! - **Lower** after two reports in a row over [`GPU_OVER`] of the budget
+//!   (one is a hitch), to [`GPU_AIM`] of it, as if the cost went with the
+//!   pixel count (it does not quite, so this errs low).
+//! - **Raise** when the cost at the raised scale, predicted with a fixed
+//!   share of the frame that does not depend on the pixel count (shadows,
+//!   culling, the fixed passes), stays within [`GPU_AIM`]; only for a gain
+//!   worth a canvas resize (about [`RAISE_MIN_GAIN`]); only when the app
+//!   says it is a good moment (`may_raise`: between rounds, a title screen,
+//!   the Settings open), because a canvas resize hitches and resets TAA's
+//!   history. It raises only on a settled reading (within [`SETTLE_SHARE`]
+//!   of the report before: the stats smooth the GPU time, so for a few
+//!   seconds after a resize it still carries the old cost). The fixed share
+//!   is learned from two measured (pixels, ms) points: the report that moved
+//!   the canvas and the first settled one after it,
+//!   at the same TAA scale and the same kind of moment (`may_raise`, so a
+//!   title screen is not compared with play), recent; else
+//!   [`RAISE_FIXED_SHARE`]. A scale that went over budget is not raised to
+//!   again until the canvas size, the mode or the Auto button starts over,
+//!   so it cannot oscillate.
+//! - **The levers**, under a TAA mode: a canvas above native comes down to
+//!   native first (that extra is the luxury); then TAA's internal render
+//!   scale, from the mode's own down to [`TAA_MIN_SCALE`] (no compile, no
+//!   history reset); then the canvas below native. Raising goes back up in
+//!   the reverse order. So the canvas is never stretched below native while
+//!   TAA still has a lever of its own. Without TAA the canvas is the only
+//!   lever.
+//! - The first move after start (and after Auto, or a mode change) goes
+//!   straight to where the figures point; later ones move at most
+//!   [`TUNE_MAX_STEP`]. A raise is checked: if the first settled reading
+//!   after it is over [`RAISE_CHECK`] of the budget (the prediction was
+//!   off), it is taken back, and that scale counts as failed. Nothing is
+//!   raised for [`RAISE_WARMUP_MS`] after the scene is on screen (its first
+//!   seconds cost less than it will), and nothing is judged for
+//!   [`TUNE_WARMUP_MS`] after the
+//!   scene is on screen, nor for [`TUNE_GAP_MS`] after a change.
+//! - **A user's resolution is never moved.** If the figures say it is well
+//!   off (too heavy, or with room for a much sharper picture), the outcome
+//!   carries [`Advice`], once per choice.
+//! - **The last resort**: every lever at its floor and the frame still
+//!   missing the budget for [`STRUGGLE_REPORTS`] reports in a row: the
+//!   outcome carries [`Struggle`], once (an app may switch to lighter
+//!   graphics).
+
+use serde::{Deserialize, Serialize};
+
+/// A refresh period (ms) under this is a fast display (110 Hz or more): the
+/// budget is two refreshes there.
+pub const FAST_DISPLAY_MS: f64 = 9.1;
+/// The refresh period assumed until one is measured, and the longest one
+/// believed (60 Hz; see the module docs).
+pub const SLOWEST_REFRESH_MS: f64 = 1000.0 / 60.0;
+/// Over this share of the budget, two reports in a row: lower.
+pub const GPU_OVER: f64 = 0.92;
+/// Where a move aims: this share of the budget.
+pub const GPU_AIM: f64 = 0.8;
+/// Under this share, a user's resolution may get "sharper" advice.
+pub const GPU_UNDER: f64 = 0.62;
+/// Without GPU timing: a frame rate under this share of the display's is over
+/// budget (lowered by [`NO_TIMING_FACTOR`]).
+pub const NO_TIMING_FPS_SHARE: f64 = 0.85;
+pub const NO_TIMING_FACTOR: f64 = 0.9;
+/// The most one move changes a scale, after the first.
+pub const TUNE_MAX_STEP: f64 = 0.15;
+/// After a change: let the figures settle (ms).
+pub const TUNE_GAP_MS: f64 = 3000.0;
+/// After the scene is on screen (ms).
+pub const TUNE_WARMUP_MS: f64 = 2500.0;
+/// After the scene is on screen, before anything is raised (ms): its first
+/// seconds read light (Dreidel Derby's title, 2026-12-04: 7.9 ms at 100%
+/// five seconds in, 9.5–10.7 settled; raised on the early reading, 145%
+/// ended at 14–15 ms).
+pub const RAISE_WARMUP_MS: f64 = 8000.0;
+/// A raise whose first settled reading is over this share of the budget is
+/// taken back (between [`GPU_AIM`] and [`GPU_OVER`]: a prediction that was
+/// off leaves too little headroom, though no frame is missed yet).
+pub const RAISE_CHECK: f64 = 0.86;
+/// TAA's lowest render scale.
+pub const TAA_MIN_SCALE: f64 = 0.5;
+/// The share of the frame's GPU time taken as not depending on the pixel
+/// count, until two measurements say better. Measured on an M1 Max at
+/// 1536x864 (Dreidel Derby, 2026-12-04): 9.8 ms at 100%, 14.5 ms at 150%,
+/// about 6 ms fixed. Too high a guess overshoots and is corrected downward;
+/// too low stops short of the budget.
+pub const RAISE_FIXED_SHARE: f64 = 0.4;
+/// A canvas raise must gain at least this share of the scale (or two steps,
+/// if that is less): a resize hitches, a small gain is not worth it.
+pub const RAISE_MIN_GAIN: f64 = 0.1;
+/// A reading is settled when it is within this share of the report before.
+/// awsm-renderer-stats smooths the GPU time (EMA 0.35 a window), so right
+/// after a resize it lags: a step of x still leaves about 1.9x to go, and 2%
+/// leaves under 4% (4% let a reading 7% short through, and 145% overshot to
+/// 14.6 ms on an M1 Max, 2026-12-04). Only a settled reading raises or
+/// teaches; lowering does not wait.
+pub const SETTLE_SHARE: f64 = 0.02;
+/// A measured pair this recent (ms) teaches the fixed share ...
+pub const LEARN_WINDOW_MS: f64 = 30_000.0;
+/// ... when its pixel counts differ by at least this share ...
+pub const LEARN_MIN_SPREAD: f64 = 0.1;
+/// ... and it is taken as at most this (a share too high raises too far; a
+/// reading still settling teaches one: on an M1 Max the real share was about
+/// 0.5–0.6).
+pub const LEARN_MAX_SHARE: f64 = 0.6;
+/// Advice on a user's resolution: the same reading this many reports in a
+/// row, and for "sharper", at least [`ADVICE_GAP`] more scale to gain.
+pub const ADVICE_REPORTS: u32 = 3;
+pub const ADVICE_GAP: f64 = 0.15;
+/// The last resort: this many reports in a row at the floor, missing the
+/// budget. Missing it: without GPU timing, the frame rate under
+/// [`STRUGGLE_FPS_SHARE`] of the display's; with it, the GPU over the budget
+/// AND the frame rate under [`STRUGGLE_FPS_SHARE_TIMED`] (GPU timing alone
+/// can be noisy).
+pub const STRUGGLE_REPORTS: u32 = 8;
+pub const STRUGGLE_FPS_SHARE: f64 = 0.8;
+pub const STRUGGLE_FPS_SHARE_TIMED: f64 = 0.92;
+
+/// The frame budget (ms) for a measured refresh period (`None`: not measured
+/// yet): one refresh, two on a fast display, never more than 60 Hz's.
+pub fn frame_budget(refresh_ms: Option<f64>) -> f64 {
+    let refresh = refresh_ms
+        .filter(|ms| ms.is_finite() && *ms > 0.0)
+        .unwrap_or(SLOWEST_REFRESH_MS)
+        .min(SLOWEST_REFRESH_MS);
+    if refresh < FAST_DISPLAY_MS {
+        refresh * 2.0
+    } else {
+        refresh
+    }
+}
+
+/// The figures of one stats report (`FrameReport::summary` of
+/// awsm-renderer-stats: skip reports that still have a `status`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuneSummary {
+    /// GPU time per frame; `None` without timestamp queries.
+    #[serde(default)]
+    pub gpu_ms: Option<f64>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    /// The display's refresh period, as measured.
+    #[serde(default)]
+    pub refresh_ms: Option<f64>,
+}
+
+/// What the tuner reads from the Settings at each report
+/// (`SettingsPanel` / `settings.tuneView()` build it).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuneView {
+    /// The canvas scale in effect.
+    pub scale: f64,
+    /// The policy's floor and step.
+    pub min_scale: f64,
+    pub step: f64,
+    /// The most the tuner may set ([`crate::ResolutionState::tune_ceiling`]).
+    pub tune_ceiling: f64,
+    /// The top of the user's range ([`crate::ResolutionState::ceiling`]).
+    pub ceiling: f64,
+    /// The scale is the user's: never moved, advice only.
+    pub user: bool,
+    /// The mode's own TAA render scale; `None` without TAA.
+    pub taa_scale: Option<f64>,
+    /// The canvas's native pixels (before the scale).
+    pub native_pixels: f64,
+}
+
+/// What to do after a report. Every field may be empty.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuneOutcome {
+    /// Set the canvas scale (`set_auto_scale`).
+    pub canvas: Option<f64>,
+    /// Post `taa-scale` with this render scale.
+    pub taa: Option<f64>,
+    /// A user's resolution looks well off.
+    pub advice: Option<Advice>,
+    /// Still too slow with every lever at its floor (once).
+    pub struggling: Option<Struggle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AdviceKind {
+    /// Too heavy to hold the frame rate.
+    Slow,
+    /// Room for a much sharper picture.
+    Sharper,
+}
+
+/// A user's resolution that the figures say is well off.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Advice {
+    pub kind: AdviceKind,
+    /// The user's scale.
+    pub scale: f64,
+    /// About what would fit.
+    pub suggested: f64,
+}
+
+/// The figures when the last resort fired.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Struggle {
+    pub gpu_ms: Option<f64>,
+    pub fps: Option<f64>,
+    pub budget: f64,
+}
+
+/// One measurement: canvas pixels (absolute), at a TAA scale, in a kind of
+/// moment (`may_raise`), cost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sample {
+    at: f64,
+    pixels: f64,
+    taa: Option<f64>,
+    quiet: bool,
+    ms: f64,
+}
+
+/// The tuner's state (see the module docs). `Default` is a fresh one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TunePolicy {
+    ready_at: Option<f64>,
+    /// Nothing is judged until [`TUNE_GAP_MS`] after this.
+    tuned_at: f64,
+    /// Reports over budget in a row.
+    over_count: u32,
+    /// The TAA render scale asked of the worker; `None`: the mode's own.
+    taa_scale: Option<f64>,
+    /// The first move is made (unbounded; later ones are stepped).
+    calibrated: bool,
+    /// After Auto: the next judgement may raise whatever the moment.
+    raise_now: bool,
+    /// A raise was made: its first settled reading checks it
+    /// ([`RAISE_CHECK`]).
+    checking: bool,
+    /// The GPU time of the report before (for [`SETTLE_SHARE`]).
+    last_gpu: Option<f64>,
+    /// The lowest canvas / TAA scale that went over budget: not raised to
+    /// again (until a resize, a mode change or Auto).
+    failed_canvas: Option<f64>,
+    failed_taa: Option<f64>,
+    /// The measurement at the last canvas move, until the next report.
+    moved_at: Option<Sample>,
+    /// Before and after a canvas move: the line the fixed share comes from.
+    pair: Option<(Sample, Sample)>,
+    struggle_count: u32,
+    struggled: bool,
+    /// The same reading, reports in a row.
+    advice: Option<(AdviceKind, u32)>,
+    /// Advice given for this choice.
+    advised: bool,
+}
+
+/// `scale` rounded down to the step (float error forgiven).
+fn on_grid(scale: f64, step: f64) -> f64 {
+    let steps = (1.0 / step).round().max(1.0);
+    (scale * steps + 1e-9).floor() / steps
+}
+
+impl TunePolicy {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The scene is on screen (again after every reload; only the first
+    /// counts).
+    pub fn ready(&mut self, now: f64) {
+        self.ready_at.get_or_insert(now);
+    }
+
+    /// The TAA render scale the tuner has asked for; `None`: the mode's own.
+    pub fn taa_scale(&self) -> Option<f64> {
+        self.taa_scale
+    }
+
+    /// Judge afresh from `now` on (the page became visible again).
+    pub fn restart(&mut self, now: f64) {
+        self.struggle_count = 0;
+        self.over_count = 0;
+        self.advice = None;
+        self.last_gpu = None;
+        self.tuned_at = now;
+    }
+
+    /// The canvas's size changed (a window resize, another display): the new
+    /// size is measured afresh, and scales that failed at the old one may be
+    /// tried again.
+    pub fn resized(&mut self, now: f64) {
+        self.advised = false;
+        self.failed_canvas = None;
+        self.failed_taa = None;
+        self.restart(now);
+    }
+
+    /// The user moved the slider.
+    pub fn user_chose(&mut self, now: f64) {
+        self.advised = false;
+        self.restart(now);
+    }
+
+    /// Another anti-aliasing mode: another cost per pixel. Tune afresh (the
+    /// app clears the auto scale; the worker builds the new mode at its own
+    /// render scale).
+    pub fn mode_changed(&mut self, now: f64) {
+        self.taa_scale = None;
+        self.calibrated = false;
+        self.checking = false;
+        self.advised = false;
+        self.failed_canvas = None;
+        self.failed_taa = None;
+        self.moved_at = None;
+        self.pair = None;
+        self.restart(now);
+    }
+
+    /// The Auto button: tune from scratch (the app has gone back to the
+    /// default scale), and the next judgement may raise at once (the user
+    /// asked). Returns whether the TAA render scale was the tuner's: then
+    /// post the mode's own again.
+    pub fn recalibrate(&mut self, now: f64) -> bool {
+        let had_taa = self.taa_scale.is_some();
+        self.mode_changed(now);
+        self.raise_now = true;
+        had_taa
+    }
+
+    /// A stats report. `may_raise`: a good moment to raise (a canvas resize
+    /// hitches). Skip reports while the page is hidden.
+    pub fn report(
+        &mut self,
+        now: f64,
+        summary: &TuneSummary,
+        view: &TuneView,
+        may_raise: bool,
+    ) -> TuneOutcome {
+        let mut out = TuneOutcome::default();
+        let Some(ready_at) = self.ready_at else {
+            return out;
+        };
+        if now - ready_at < TUNE_WARMUP_MS {
+            return out;
+        }
+        // The same GPU time to the bit is no new measurement: the stats keep
+        // the last one through windows without a GPU sample (after a resize).
+        let stale = summary.gpu_ms.is_some() && summary.gpu_ms == self.last_gpu;
+        let settled = match (summary.gpu_ms, self.last_gpu) {
+            (Some(gpu), Some(last)) => !stale && (gpu - last).abs() <= SETTLE_SHARE * gpu,
+            _ => false,
+        };
+        self.last_gpu = summary.gpu_ms;
+        if now - self.tuned_at < TUNE_GAP_MS || stale {
+            return out;
+        }
+        let budget = frame_budget(summary.refresh_ms);
+        let taa = view.taa_scale.map(|own| self.taa_scale.unwrap_or(own));
+        out.struggling = self.judge_struggle(summary, budget, view, taa);
+        if view.user {
+            out.advice = self.advise(summary, budget, view, may_raise);
+            return out;
+        }
+        let sample = summary.gpu_ms.filter(|_| settled).map(|ms| Sample {
+            at: now,
+            pixels: view.native_pixels * view.scale * view.scale,
+            taa,
+            quiet: may_raise,
+            ms,
+        });
+        self.learn(sample);
+        let may_raise = may_raise || std::mem::take(&mut self.raise_now);
+        let lower = match summary.gpu_ms {
+            // No timestamp queries: only the frame rate to go by.
+            None => {
+                let over = summary
+                    .fps
+                    .is_some_and(|fps| fps < 1000.0 / budget * NO_TIMING_FPS_SHARE);
+                self.over_count = if over { self.over_count + 1 } else { 0 };
+                (self.over_count >= 2).then_some(NO_TIMING_FACTOR)
+            }
+            // The cost goes with the square of the scale: the factor.
+            Some(gpu) => {
+                let over = gpu > budget * GPU_OVER;
+                self.over_count = if over { self.over_count + 1 } else { 0 };
+                (self.over_count >= 2).then(|| (budget * GPU_AIM / gpu).sqrt())
+            }
+        };
+        // The first settled reading after a raise checks it.
+        let mut lower = lower;
+        if self.checking && (lower.is_some() || settled) {
+            self.checking = false;
+            if let (None, Some(gpu)) = (lower, summary.gpu_ms) {
+                if gpu > budget * RAISE_CHECK {
+                    lower = Some((budget * GPU_AIM / gpu).sqrt());
+                }
+            }
+        }
+        let warm = now - ready_at >= RAISE_WARMUP_MS;
+        if let Some(factor) = lower {
+            self.over_count = 0;
+            self.lower(factor, now, view, taa, &mut out);
+        } else if let (Some(gpu), true, true, true) = (summary.gpu_ms, may_raise, settled, warm) {
+            self.raise(gpu, budget, now, view, taa, &mut out);
+            self.checking = out.canvas.is_some() || out.taa.is_some();
+        }
+        if out.canvas.is_some() {
+            self.moved_at = sample;
+        }
+        out
+    }
+
+    // ── private ──
+
+    /// `next` from `current`: unbounded before the first move, then at most
+    /// [`TUNE_MAX_STEP`]; on the grid, rounded down (a raise then stays
+    /// within the aim, a lowering goes at least a step).
+    fn stepped(&self, current: f64, next: f64, step: f64) -> f64 {
+        let next = if self.calibrated {
+            next.max(current - TUNE_MAX_STEP)
+                .min(current + TUNE_MAX_STEP)
+        } else {
+            next
+        };
+        on_grid(next, step)
+    }
+
+    fn move_canvas(&mut self, scale: f64, now: f64, out: &mut TuneOutcome) {
+        out.canvas = Some(scale);
+        self.calibrated = true;
+        self.tuned_at = now;
+    }
+
+    fn move_taa(&mut self, scale: f64, now: f64, out: &mut TuneOutcome) {
+        self.taa_scale = Some(scale);
+        out.taa = Some(scale);
+        self.calibrated = true;
+        self.tuned_at = now;
+    }
+
+    fn lower(
+        &mut self,
+        factor: f64,
+        now: f64,
+        view: &TuneView,
+        taa: Option<f64>,
+        out: &mut TuneOutcome,
+    ) {
+        let scale = view.scale;
+        if let (Some(own), Some(current)) = (view.taa_scale, taa) {
+            // A canvas above native comes back down to native first: that
+            // extra is the luxury, and per millisecond it gives more samples
+            // than a larger canvas TAA upscales to.
+            if scale > 1.0 + 1e-3 {
+                let target = self.stepped(scale, scale * factor, view.step).max(1.0);
+                if scale - target >= 0.01 {
+                    self.failed_canvas = Some(self.failed_canvas.map_or(scale, |f| f.min(scale)));
+                    self.move_canvas(target, now, out);
+                    return;
+                }
+            }
+            // Then TAA's own render scale, down to its floor.
+            if current > TAA_MIN_SCALE + 1e-3 {
+                let target = self
+                    .stepped(current, current * factor, view.step)
+                    .max(TAA_MIN_SCALE)
+                    .min(own);
+                if current - target >= 0.01 {
+                    self.failed_taa = Some(self.failed_taa.map_or(current, |f| f.min(current)));
+                    self.move_taa(target, now, out);
+                    return;
+                }
+            }
+            // TAA already at its floor: the canvas, below native.
+        }
+        let target = self
+            .stepped(scale, scale * factor, view.step)
+            .max(view.min_scale)
+            .min(view.tune_ceiling);
+        if scale - target >= 0.01 {
+            self.failed_canvas = Some(self.failed_canvas.map_or(scale, |f| f.min(scale)));
+            self.move_canvas(target, now, out);
+        }
+    }
+
+    /// The scale under `failed`, on the grid.
+    fn below(failed: f64, step: f64) -> f64 {
+        on_grid(failed - step * 0.5, step)
+    }
+
+    /// Where a raise from `current` (costing `gpu`) aims: the scale whose
+    /// predicted cost is `aim`, with `share` of `gpu` fixed.
+    fn raise_to(&self, current: f64, gpu: f64, aim: f64, share: f64, step: f64) -> f64 {
+        let room = ((aim / gpu - share) / (1.0 - share)).max(0.0);
+        self.stepped(current, current * room.sqrt(), step)
+    }
+
+    fn raise(
+        &mut self,
+        gpu: f64,
+        budget: f64,
+        now: f64,
+        view: &TuneView,
+        taa: Option<f64>,
+        out: &mut TuneOutcome,
+    ) {
+        let aim = budget * GPU_AIM;
+        if !(gpu > 0.0 && gpu < aim) {
+            return;
+        }
+        if let (Some(own), Some(current)) = (view.taa_scale, taa) {
+            // TAA's own lever first, back toward the mode's scale (no resize,
+            // no hitch: any gain is worth it). The canvas only with it back.
+            if current < own - 1e-3 {
+                let mut target = self
+                    .raise_to(current, gpu, aim, RAISE_FIXED_SHARE, view.step)
+                    .min(own);
+                if let Some(failed) = self.failed_taa {
+                    target = target.min(Self::below(failed, view.step));
+                }
+                if target - current >= 0.01 {
+                    self.move_taa(target, now, out);
+                }
+                return;
+            }
+        }
+        let scale = view.scale;
+        let share = self.fixed_share(gpu, now, taa);
+        let mut target = self
+            .raise_to(scale, gpu, aim, share, view.step)
+            .min(view.tune_ceiling);
+        if let Some(failed) = self.failed_canvas {
+            target = target.min(Self::below(failed, view.step));
+        }
+        let gain = (scale * RAISE_MIN_GAIN).min(2.0 * view.step);
+        if target - scale >= gain - 1e-9 {
+            self.move_canvas(target, now, out);
+        }
+    }
+
+    /// The first settled measurement after a canvas move, with the (settled)
+    /// one at the move, makes the pair [`Self::fixed_share`] reads: if
+    /// nothing else changed (the TAA scale, the kind of moment), the pixels
+    /// did, and not too long after.
+    fn learn(&mut self, sample: Option<Sample>) {
+        let (Some(before), Some(after)) = (self.moved_at, sample) else {
+            return;
+        };
+        self.moved_at = None;
+        let spread = (after.pixels - before.pixels).abs();
+        if after.at - before.at <= LEARN_WINDOW_MS
+            && before.taa == after.taa
+            && before.quiet == after.quiet
+            && spread >= LEARN_MIN_SPREAD * after.pixels.max(before.pixels)
+        {
+            self.pair = Some((before, after));
+        }
+    }
+
+    /// The share of `gpu` (the latest measurement) that does not depend on
+    /// the pixel count: from the line through a recent measured pair at the
+    /// current TAA scale, else [`RAISE_FIXED_SHARE`].
+    fn fixed_share(&self, gpu: f64, now: f64, taa: Option<f64>) -> f64 {
+        if let Some((a, b)) = self.pair {
+            let per_pixel = (b.ms - a.ms) / (b.pixels - a.pixels);
+            if b.taa == taa
+                && now - b.at <= LEARN_WINDOW_MS
+                && per_pixel.is_finite()
+                && per_pixel > 0.0
+            {
+                let fixed = b.ms - per_pixel * b.pixels;
+                return (fixed / gpu).clamp(0.0, LEARN_MAX_SHARE);
+            }
+        }
+        RAISE_FIXED_SHARE
+    }
+
+    /// The last resort (see the module docs).
+    fn judge_struggle(
+        &mut self,
+        summary: &TuneSummary,
+        budget: f64,
+        view: &TuneView,
+        taa: Option<f64>,
+    ) -> Option<Struggle> {
+        if self.struggled {
+            return None;
+        }
+        let at_floor = view.scale <= view.min_scale + 1e-3
+            && taa.is_none_or(|scale| scale <= TAA_MIN_SCALE + 1e-3);
+        let target = 1000.0 / budget;
+        let missing = match (summary.fps, summary.gpu_ms) {
+            (Some(fps), None) => fps < target * STRUGGLE_FPS_SHARE,
+            (Some(fps), Some(gpu)) => gpu > budget && fps < target * STRUGGLE_FPS_SHARE_TIMED,
+            (None, _) => false,
+        };
+        self.struggle_count = if at_floor && missing {
+            self.struggle_count + 1
+        } else {
+            0
+        };
+        if self.struggle_count < STRUGGLE_REPORTS {
+            return None;
+        }
+        self.struggled = true;
+        Some(Struggle {
+            gpu_ms: summary.gpu_ms,
+            fps: summary.fps,
+            budget,
+        })
+    }
+
+    /// A user's resolution: advice if it is well off, after
+    /// [`ADVICE_REPORTS`] of the same reading in a row. Room for more is
+    /// only judged at a good moment, as raising is.
+    fn advise(
+        &mut self,
+        summary: &TuneSummary,
+        budget: f64,
+        view: &TuneView,
+        may_raise: bool,
+    ) -> Option<Advice> {
+        if self.advised {
+            return None;
+        }
+        let scale = view.scale;
+        let mut kind = None;
+        let mut factor = 1.0;
+        if let Some(gpu) = summary.gpu_ms {
+            factor = (budget * GPU_AIM / gpu).sqrt();
+            if gpu > budget * GPU_OVER {
+                kind = Some(AdviceKind::Slow);
+            } else if may_raise
+                && gpu < budget * GPU_UNDER
+                && (scale * factor).min(view.ceiling) >= scale + ADVICE_GAP
+            {
+                kind = Some(AdviceKind::Sharper);
+            }
+        } else if summary
+            .fps
+            .is_some_and(|fps| fps < 1000.0 / budget * NO_TIMING_FPS_SHARE)
+        {
+            kind = Some(AdviceKind::Slow);
+            factor = NO_TIMING_FPS_SHARE;
+        }
+        let Some(kind) = kind else {
+            self.advice = None;
+            return None;
+        };
+        let count = match self.advice {
+            Some((last, count)) if last == kind => count + 1,
+            _ => 1,
+        };
+        self.advice = Some((kind, count));
+        if count < ADVICE_REPORTS {
+            return None;
+        }
+        self.advised = true;
+        let suggested = on_grid(scale * factor, view.step)
+            .max(view.min_scale)
+            .min(view.ceiling);
+        Some(Advice {
+            kind,
+            scale,
+            suggested,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+
+    const FIXTURE: &str = include_str!("../../../fixtures/tune.json");
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        view: TuneView,
+        steps: Vec<Step>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "do", rename_all = "camelCase")]
+    enum Step {
+        Ready {
+            now: f64,
+        },
+        #[serde(rename_all = "camelCase")]
+        Report {
+            now: f64,
+            summary: TuneSummary,
+            #[serde(default)]
+            may_raise: bool,
+            /// Overrides of the view for this and later reports.
+            #[serde(default)]
+            view: Option<serde_json::Value>,
+            #[serde(default)]
+            expect: Expect,
+        },
+        Resized {
+            now: f64,
+        },
+        UserChose {
+            now: f64,
+        },
+        ModeChanged {
+            now: f64,
+            view: Option<serde_json::Value>,
+        },
+        #[serde(rename_all = "camelCase")]
+        Recalibrate {
+            now: f64,
+            view: Option<serde_json::Value>,
+            reset_taa: bool,
+        },
+    }
+
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "camelCase")]
+    struct Expect {
+        #[serde(default)]
+        canvas: Option<f64>,
+        #[serde(default)]
+        taa: Option<f64>,
+        #[serde(default)]
+        advice: Option<ExpectAdvice>,
+        #[serde(default)]
+        struggling: bool,
+    }
+
+    #[derive(Deserialize)]
+    struct ExpectAdvice {
+        kind: AdviceKind,
+        suggested: f64,
+    }
+
+    fn merge(view: &mut TuneView, patch: &Option<serde_json::Value>) {
+        if let Some(patch) = patch {
+            let mut value = serde_json::to_value(*view).unwrap();
+            for (key, field) in patch.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+            *view = serde_json::from_value(value).unwrap();
+        }
+    }
+
+    fn same(a: Option<f64>, b: Option<f64>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn sequences_match_the_fixture() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        for case in fixture.cases {
+            let mut tuner = TunePolicy::new();
+            let mut view = case.view;
+            for (index, step) in case.steps.iter().enumerate() {
+                let at = format!("{} step {index}", case.name);
+                match step {
+                    Step::Ready { now } => tuner.ready(*now),
+                    Step::Resized { now } => tuner.resized(*now),
+                    Step::UserChose { now } => tuner.user_chose(*now),
+                    Step::ModeChanged { now, view: patch } => {
+                        tuner.mode_changed(*now);
+                        merge(&mut view, patch);
+                    }
+                    Step::Recalibrate {
+                        now,
+                        view: patch,
+                        reset_taa,
+                    } => {
+                        assert_eq!(tuner.recalibrate(*now), *reset_taa, "{at}: resetTaa");
+                        merge(&mut view, patch);
+                    }
+                    Step::Report {
+                        now,
+                        summary,
+                        may_raise,
+                        view: patch,
+                        expect,
+                    } => {
+                        merge(&mut view, patch);
+                        let out = tuner.report(*now, summary, &view, *may_raise);
+                        assert!(
+                            same(out.canvas, expect.canvas),
+                            "{at}: canvas {:?}",
+                            out.canvas
+                        );
+                        assert!(same(out.taa, expect.taa), "{at}: taa {:?}", out.taa);
+                        match (&out.advice, &expect.advice) {
+                            (None, None) => {}
+                            (Some(got), Some(want)) => {
+                                assert_eq!(got.kind, want.kind, "{at}: advice kind");
+                                assert!(
+                                    (got.suggested - want.suggested).abs() < 1e-9,
+                                    "{at}: suggested {}",
+                                    got.suggested
+                                );
+                            }
+                            (got, _) => panic!("{at}: advice {got:?}"),
+                        }
+                        assert_eq!(
+                            out.struggling.is_some(),
+                            expect.struggling,
+                            "{at}: struggling"
+                        );
+                        // The app applies the moves.
+                        if let Some(scale) = out.canvas {
+                            view.scale = scale;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn budget() {
+        assert!((frame_budget(None) - 1000.0 / 60.0).abs() < 1e-9);
+        assert!((frame_budget(Some(16.68)) - 1000.0 / 60.0).abs() < 1e-9);
+        // 120 Hz: two refreshes.
+        assert!((frame_budget(Some(8.33)) - 16.66).abs() < 1e-9);
+        // 144 Hz.
+        assert!((frame_budget(Some(6.94)) - 13.88).abs() < 1e-9);
+        // 100 Hz: one.
+        assert!((frame_budget(Some(10.0)) - 10.0).abs() < 1e-9);
+        // A display that measures 25 Hz is not believed.
+        assert!((frame_budget(Some(40.0)) - 1000.0 / 60.0).abs() < 1e-9);
+        assert!((frame_budget(Some(0.0)) - 1000.0 / 60.0).abs() < 1e-9);
+    }
+
+    fn desktop_1x() -> TuneView {
+        TuneView {
+            scale: 1.0,
+            min_scale: 0.5,
+            step: 0.05,
+            tune_ceiling: 2.0,
+            ceiling: 2.0,
+            user: false,
+            taa_scale: Some(1.0),
+            native_pixels: 1500.0 * 820.0,
+        }
+    }
+
+    fn timed(gpu: f64) -> TuneSummary {
+        TuneSummary {
+            gpu_ms: Some(gpu),
+            fps: Some(60.0),
+            refresh_ms: Some(16.68),
+        }
+    }
+
+    /// Two reports half a second apart with nearly the same figures (a
+    /// steady scene: a settled reading); the outcome of the second.
+    fn steady(
+        tuner: &mut TunePolicy,
+        now: f64,
+        gpu: f64,
+        view: &TuneView,
+        may_raise: bool,
+    ) -> TuneOutcome {
+        let first = tuner.report(now - 500.0, &timed(gpu * 1.005), view, may_raise);
+        if first != TuneOutcome::default() {
+            return first;
+        }
+        tuner.report(now, &timed(gpu), view, may_raise)
+    }
+
+    // The case that motivated predicting the raised cost (2026-12-04): in a
+    // ~1500 px wide 1x window the title cost 10.66 ms at 100%, just over 62%
+    // of the 16.68 ms budget, and the old rule never raised, though 140%
+    // fits.
+    #[test]
+    fn raises_when_the_raised_cost_fits_not_only_under_62_percent() {
+        let mut tuner = TunePolicy::new();
+        tuner.ready(-RAISE_WARMUP_MS);
+        let out = steady(&mut tuner, 3000.0, 10.66, &desktop_1x(), true);
+        let raised = out.canvas.expect("raises");
+        assert!(raised >= 1.1, "{raised}");
+        // Predicted within the aim with the fixed share.
+        let predicted = 10.66 * (0.4 + 0.6 * raised * raised);
+        assert!(predicted <= 16.68 * GPU_AIM + 1e-9, "{predicted}");
+    }
+
+    #[test]
+    fn a_reading_still_moving_does_not_raise() {
+        let mut tuner = TunePolicy::new();
+        tuner.ready(-RAISE_WARMUP_MS);
+        let view = desktop_1x();
+        assert_eq!(tuner.report(2600.0, &timed(8.0), &view, true).canvas, None);
+        assert_eq!(tuner.report(3600.0, &timed(9.0), &view, true).canvas, None);
+        assert!(tuner
+            .report(4600.0, &timed(9.1), &view, true)
+            .canvas
+            .is_some());
+    }
+
+    #[test]
+    fn a_raise_whose_first_settled_reading_is_heavy_is_taken_back() {
+        let mut tuner = TunePolicy::new();
+        tuner.ready(-RAISE_WARMUP_MS);
+        let mut view = desktop_1x();
+        let raised = steady(&mut tuner, 3000.0, 9.0, &view, true).canvas.unwrap();
+        view.scale = raised;
+        // 87.5% of the budget: under the lowering line, over the check.
+        let back = steady(&mut tuner, 6000.0, 14.6, &view, true)
+            .canvas
+            .unwrap();
+        assert!(back < raised && back >= 1.0, "{back}");
+        view.scale = back;
+        assert_eq!(steady(&mut tuner, 9000.0, 12.0, &view, true).canvas, None);
+    }
+
+    #[test]
+    fn nothing_is_raised_in_the_first_seconds() {
+        let mut tuner = TunePolicy::new();
+        tuner.ready(0.0);
+        let view = desktop_1x();
+        assert_eq!(steady(&mut tuner, 3000.0, 7.9, &view, true).canvas, None);
+        assert_eq!(steady(&mut tuner, 6000.0, 9.5, &view, true).canvas, None);
+        assert!(steady(&mut tuner, 9000.0, 9.6, &view, true)
+            .canvas
+            .is_some());
+    }
+
+    #[test]
+    fn a_repeated_reading_is_not_a_new_measurement() {
+        let mut tuner = TunePolicy::new();
+        tuner.ready(-RAISE_WARMUP_MS);
+        let view = desktop_1x();
+        // The stats repeat the last GPU time through windows without one.
+        assert_eq!(tuner.report(2600.0, &timed(9.0), &view, true).canvas, None);
+        assert_eq!(tuner.report(3600.0, &timed(9.0), &view, true).canvas, None);
+        // Nor does a repeated over-budget reading count twice.
+        let none = TuneOutcome::default();
+        assert_eq!(tuner.report(4600.0, &timed(16.0), &view, true), none);
+        assert_eq!(tuner.report(5600.0, &timed(16.0), &view, true), none);
+        assert!(tuner
+            .report(6600.0, &timed(16.1), &view, true)
+            .taa
+            .is_some());
+    }
+
+    #[test]
+    fn a_scale_that_failed_is_not_raised_to_again() {
+        let mut tuner = TunePolicy::new();
+        let mut view = desktop_1x();
+        tuner.ready(-RAISE_WARMUP_MS);
+        let raised = steady(&mut tuner, 3000.0, 9.0, &view, true).canvas.unwrap();
+        view.scale = raised;
+        // It costs more than predicted: two reports over budget, lowered.
+        assert_eq!(tuner.report(6000.0, &timed(16.0), &view, true).canvas, None);
+        let lowered = tuner
+            .report(7000.0, &timed(16.1), &view, true)
+            .canvas
+            .unwrap();
+        assert!(lowered < raised);
+        view.scale = lowered;
+        // Lots of room by the figures: raises, but not back to the failure.
+        for second in 0..30 {
+            let now = 10_000.0 + f64::from(second) * 3000.0;
+            if let Some(scale) = steady(&mut tuner, now, 6.0, &view, true).canvas {
+                assert!(scale < raised - 1e-9, "{scale} after {raised} failed");
+                view.scale = scale;
+            }
+        }
+        // A resize starts over.
+        tuner.resized(200_000.0);
+        let again = steady(&mut tuner, 203_000.0, 6.0, &view, true).canvas;
+        assert!(
+            again.is_some_and(|scale| scale >= raised - 1e-9),
+            "{again:?}"
+        );
+    }
+}
