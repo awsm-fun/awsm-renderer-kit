@@ -709,6 +709,21 @@ export class Settings {
     } catch {
       observer.observe(this.#canvas); // browsers without device-pixel boxes
     }
+    // A new pixel ratio with the same layout size (the window dragged to
+    // another display, the browser zoomed) does not always resize the
+    // observed box: the ratio's own media query says so.
+    const watchRatio = () => {
+      const query = globalThis.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      query?.addEventListener(
+        'change',
+        () => {
+          this.#canvasResized({ contentRect: this.#canvas.getBoundingClientRect() });
+          watchRatio();
+        },
+        { once: true },
+      );
+    };
+    watchRatio();
 
     this.#showScale();
     // Up to 100% the slider applies as it moves; above, only where it is let

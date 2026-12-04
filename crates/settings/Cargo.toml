@@ -34,6 +34,7 @@ js-sys = { workspace = true, optional = true }
 workspace = true
 optional = true
 features = [
+    "AddEventListenerOptions",
     "console",
     "CssStyleDeclaration",
     "Document",
@@ -54,6 +55,7 @@ features = [
     "HtmlOptionElement",
     "HtmlOptionsCollection",
     "HtmlSelectElement",
+    "MediaQueryList",
     "Navigator",
     "ResizeObserver",
     "ResizeObserverBoxOptions",

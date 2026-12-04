@@ -1,5 +1,8 @@
 //! The page side: stored choices, URL flags, the canvas's size.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use awsm_renderer_kit_web::{storage, url};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
@@ -230,6 +233,35 @@ impl CanvasSize {
     }
 }
 
+type SizeHook = Rc<RefCell<dyn FnMut(CanvasSize)>>;
+
+/// A new pixel ratio with the same layout size (the window dragged to another
+/// display, the browser zoomed) does not always resize the observed box: the
+/// ratio's own media query says so. Re-armed with the new ratio each time.
+fn watch_ratio(canvas: HtmlCanvasElement, on_size: SizeHook) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let query = format!(
+        "(resolution: {}dppx)",
+        awsm_renderer_kit_web::device_pixel_ratio()
+    );
+    let Ok(Some(list)) = window.match_media(&query) else {
+        return;
+    };
+    let callback = Closure::once_into_js(move || {
+        (on_size.borrow_mut())(CanvasSize::of(&canvas));
+        watch_ratio(canvas, on_size);
+    });
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_once(true);
+    let _ = list.add_event_listener_with_callback_and_add_event_listener_options(
+        "change",
+        callback.unchecked_ref(),
+        &options,
+    );
+}
+
 /// Calls `on_size` whenever the canvas's layout size or the pixel ratio
 /// changes (the window resized, or moved to another display). Where the
 /// browser reports the exact size in device pixels, that is used: CSS size ×
@@ -237,7 +269,9 @@ impl CanvasSize {
 /// to within rounding; if they do not, the box is not in device pixels
 /// (Chrome's DevTools device emulation reports CSS pixels there), and the
 /// product is the one to believe. The observer lives as long as the page.
-pub fn observe_canvas(canvas: &HtmlCanvasElement, mut on_size: impl FnMut(CanvasSize) + 'static) {
+pub fn observe_canvas(canvas: &HtmlCanvasElement, on_size: impl FnMut(CanvasSize) + 'static) {
+    let on_size: SizeHook = Rc::new(RefCell::new(on_size));
+    watch_ratio(canvas.clone(), on_size.clone());
     let callback = Closure::<dyn FnMut(js_sys::Array)>::new(move |entries: js_sys::Array| {
         let Some(entry) = entries.get(0).dyn_into::<ResizeObserverEntry>().ok() else {
             return;
@@ -257,7 +291,7 @@ pub fn observe_canvas(canvas: &HtmlCanvasElement, mut on_size: impl FnMut(Canvas
                 size.native_h = h.max(1.0);
             }
         }
-        on_size(size);
+        (on_size.borrow_mut())(size);
     });
     let Ok(observer) = ResizeObserver::new(callback.as_ref().unchecked_ref()) else {
         return;

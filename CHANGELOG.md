@@ -61,7 +61,8 @@ Breaking for an app that used 0.1.6's supersampling API, matches
   default), the user's choice included; above 100% the slider applies on
   release (`change`), not on every step of a drag.
 - **Another display**: a default anti-aliasing mode follows the density
-  (and the tuner starts over); an outgrown user choice shows "Auto ·"; a
+  (and the tuner starts over; a new pixel ratio is also caught by its
+  `resolution` media query, not only by the canvas observer); an outgrown user choice shows "Auto ·"; a
   stored `ss` on a display with no room above native is dropped.
 - **The AA default by display density.** An upscaling TAA preset as the
   desktop default becomes plain TAA under `UPSCALE_MIN_DPR` (1.5)
