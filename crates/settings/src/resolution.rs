@@ -331,6 +331,11 @@ impl ResolutionState {
     }
 
     /// The canvas's size in device pixels, before the scale.
+    /// The canvas's width and height in device pixels, before the scale.
+    pub fn native_size(&self) -> (f64, f64) {
+        (self.native_w, self.native_h)
+    }
+
     pub fn native_pixels(&self) -> f64 {
         self.native_w * self.native_h
     }

@@ -16,7 +16,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -78,7 +78,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -278,7 +278,7 @@
    ]
   },
   {
-   "name": "a reading still moving (the stats smooth the GPU time) does not raise; a settled one does",
+   "name": "a reading still moving (the stats smooth the GPU time) does not raise, nor one within 7 s of a context change; a settled one after that does",
    "view": {
     "scale": 1,
     "minScale": 0.5,
@@ -292,7 +292,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -321,15 +321,35 @@
       "fps": 60,
       "refreshMs": 16.68
      },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 10600,
+     "summary": {
+      "gpuMs": 9.12,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
      "mayRaise": true,
      "expect": {
       "canvas": 1.25
      }
+    },
+    {
+     "do": "report",
+     "now": 11100,
+     "summary": {
+      "gpuMs": 9.11,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
     }
    ]
   },
   {
-   "name": "nothing is raised for 8 s after the scene is on screen (its first seconds read light)",
+   "name": "nothing is raised for 14 s after the scene is on screen (its first seconds read light; a slow power state often resolves by then)",
    "view": {
     "scale": 1,
     "minScale": 0.5,
@@ -393,6 +413,26 @@
       "fps": 60,
       "refreshMs": 16.68
      },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 9000,
+     "summary": {
+      "gpuMs": 9.5904,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 14500,
+     "summary": {
+      "gpuMs": 9.6576,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
      "mayRaise": true,
      "expect": {
       "canvas": 1.2
@@ -400,7 +440,7 @@
     },
     {
      "do": "report",
-     "now": 9000,
+     "now": 15000,
      "summary": {
       "gpuMs": 9.5904,
       "fps": 60,
@@ -425,7 +465,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -648,10 +688,7 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "taa": 0.65
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
@@ -671,10 +708,7 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "taa": 0.67
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
@@ -694,10 +728,7 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 0.7
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
@@ -719,7 +750,7 @@
      },
      "mayRaise": true,
      "expect": {
-      "canvas": 0.85
+      "taa": 0.65
      }
     },
     {
@@ -727,6 +758,258 @@
      "now": 42000,
      "summary": {
       "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 44500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 45000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 47500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 48000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 50500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "taa": 0.67
+     }
+    },
+    {
+     "do": "report",
+     "now": 51000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 53500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 54000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 56500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 57000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 59500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 0.7
+     }
+    },
+    {
+     "do": "report",
+     "now": 60000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 62500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 63000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 65500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 66000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 68500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 0.85
+     }
+    },
+    {
+     "do": "report",
+     "now": 69000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 71500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 72000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 74500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 75000,
+     "summary": {
+      "gpuMs": 8,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 77500,
+     "summary": {
+      "gpuMs": 8.056,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1
+     }
+    },
+    {
+     "do": "report",
+     "now": 78000,
+     "summary": {
+      "gpuMs": 8,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -749,7 +1032,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -818,7 +1101,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -955,7 +1238,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1013,7 +1296,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1125,7 +1408,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1219,7 +1502,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1310,7 +1593,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1359,10 +1642,30 @@
       "fps": 60,
       "refreshMs": 16.68
      },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 14500,
+     "summary": {
+      "gpuMs": 6.036,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
      "mayRaise": true,
      "expect": {
       "canvas": 1.65
      }
+    },
+    {
+     "do": "report",
+     "now": 15000,
+     "summary": {
+      "gpuMs": 5.994,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
     }
    ]
   },
@@ -1381,7 +1684,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1457,7 +1760,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1476,10 +1779,30 @@
       "fps": 60,
       "refreshMs": 16.68
      },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 2,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
      "mayRaise": true,
      "expect": {
       "canvas": 2
      }
+    },
+    {
+     "do": "report",
+     "now": 10500,
+     "summary": {
+      "gpuMs": 2,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
     }
    ]
   },
@@ -1498,7 +1821,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "recalibrate",
@@ -1581,7 +1904,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1709,7 +2032,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1811,7 +2134,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -1983,7 +2306,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -2023,7 +2346,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -2098,7 +2421,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -2144,10 +2467,30 @@
       "fps": 60,
       "refreshMs": 16.68
      },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 15500,
+     "summary": {
+      "gpuMs": 7.042,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
      "mayRaise": true,
      "expect": {
       "canvas": 1.5
      }
+    },
+    {
+     "do": "report",
+     "now": 16000,
+     "summary": {
+      "gpuMs": 6.993,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
     }
    ]
   },
@@ -2166,7 +2509,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "ready",
@@ -2200,6 +2543,26 @@
       "fps": 60,
       "refreshMs": 16.68
      },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 7.992,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 15500,
+     "summary": {
+      "gpuMs": 8.048,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
      "mayRaise": true,
      "expect": {
       "canvas": 1.35
@@ -2207,7 +2570,7 @@
     },
     {
      "do": "report",
-     "now": 10000,
+     "now": 16000,
      "summary": {
       "gpuMs": 7.992,
       "fps": 60,
@@ -2292,16 +2655,13 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.1
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
      "now": 9000,
      "summary": {
-      "gpuMs": 11.8498,
+      "gpuMs": 11.3116,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2311,7 +2671,7 @@
      "do": "report",
      "now": 10000,
      "summary": {
-      "gpuMs": 10.8495,
+      "gpuMs": 11.2439,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2321,7 +2681,7 @@
      "do": "report",
      "now": 11000,
      "summary": {
-      "gpuMs": 10.307,
+      "gpuMs": 11.3116,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2331,7 +2691,7 @@
      "do": "report",
      "now": 12000,
      "summary": {
-      "gpuMs": 9.8526,
+      "gpuMs": 11.2439,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2341,7 +2701,7 @@
      "do": "report",
      "now": 13000,
      "summary": {
-      "gpuMs": 9.6551,
+      "gpuMs": 11.3116,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2351,6 +2711,69 @@
      "do": "report",
      "now": 14000,
      "summary": {
+      "gpuMs": 11.2439,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.1
+     }
+    },
+    {
+     "do": "report",
+     "now": 15000,
+     "summary": {
+      "gpuMs": 11.8498,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 16000,
+     "summary": {
+      "gpuMs": 10.8495,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 17000,
+     "summary": {
+      "gpuMs": 10.307,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 18000,
+     "summary": {
+      "gpuMs": 9.8526,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 19000,
+     "summary": {
+      "gpuMs": 9.6551,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 20000,
+     "summary": {
       "gpuMs": 9.4315,
       "fps": 60,
       "refreshMs": 16.68
@@ -2359,7 +2782,7 @@
     },
     {
      "do": "report",
-     "now": 15000,
+     "now": 21000,
      "summary": {
       "gpuMs": 9.3797,
       "fps": 60,
@@ -2372,7 +2795,7 @@
     },
     {
      "do": "report",
-     "now": 16000,
+     "now": 22000,
      "summary": {
       "gpuMs": 9.895,
       "fps": 60,
@@ -2382,7 +2805,7 @@
     },
     {
      "do": "report",
-     "now": 17000,
+     "now": 23000,
      "summary": {
       "gpuMs": 10.3283,
       "fps": 60,
@@ -2392,9 +2815,49 @@
     },
     {
      "do": "report",
-     "now": 18000,
+     "now": 24000,
      "summary": {
       "gpuMs": 10.5079,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 25000,
+     "summary": {
+      "gpuMs": 10.729,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 26000,
+     "summary": {
+      "gpuMs": 10.7668,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 27000,
+     "summary": {
+      "gpuMs": 10.8983,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 28000,
+     "summary": {
+      "gpuMs": 10.8762,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2405,109 +2868,9 @@
     },
     {
      "do": "report",
-     "now": 19000,
-     "summary": {
-      "gpuMs": 11.4568,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 20000,
-     "summary": {
-      "gpuMs": 11.9605,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 21000,
-     "summary": {
-      "gpuMs": 12.4067,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 22000,
-     "summary": {
-      "gpuMs": 12.5742,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 23000,
-     "summary": {
-      "gpuMs": 12.808,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 24000,
-     "summary": {
-      "gpuMs": 12.8335,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 25000,
-     "summary": {
-      "gpuMs": 12.9776,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 26000,
-     "summary": {
-      "gpuMs": 12.9431,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 27000,
-     "summary": {
-      "gpuMs": 13.0492,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
-     "now": 28000,
-     "summary": {
-      "gpuMs": 12.9894,
-      "fps": 60,
-      "refreshMs": 16.68
-     },
-     "mayRaise": true
-    },
-    {
-     "do": "report",
      "now": 29000,
      "summary": {
-      "gpuMs": 13.0795,
+      "gpuMs": 11.6977,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2517,7 +2880,7 @@
      "do": "report",
      "now": 30000,
      "summary": {
-      "gpuMs": 13.0089,
+      "gpuMs": 12.1161,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2527,7 +2890,7 @@
      "do": "report",
      "now": 31000,
      "summary": {
-      "gpuMs": 13.0922,
+      "gpuMs": 12.5084,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2537,7 +2900,7 @@
      "do": "report",
      "now": 32000,
      "summary": {
-      "gpuMs": 13.0172,
+      "gpuMs": 12.64,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2547,7 +2910,7 @@
      "do": "report",
      "now": 33000,
      "summary": {
-      "gpuMs": 13.0977,
+      "gpuMs": 12.851,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2557,7 +2920,7 @@
      "do": "report",
      "now": 34000,
      "summary": {
-      "gpuMs": 13.0207,
+      "gpuMs": 12.8613,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2567,7 +2930,7 @@
      "do": "report",
      "now": 35000,
      "summary": {
-      "gpuMs": 13.0999,
+      "gpuMs": 12.9957,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2577,7 +2940,7 @@
      "do": "report",
      "now": 36000,
      "summary": {
-      "gpuMs": 13.0222,
+      "gpuMs": 12.9548,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2587,7 +2950,7 @@
      "do": "report",
      "now": 37000,
      "summary": {
-      "gpuMs": 13.1009,
+      "gpuMs": 13.0569,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2597,7 +2960,7 @@
      "do": "report",
      "now": 38000,
      "summary": {
-      "gpuMs": 13.0228,
+      "gpuMs": 12.9943,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2607,7 +2970,7 @@
      "do": "report",
      "now": 39000,
      "summary": {
-      "gpuMs": 13.1013,
+      "gpuMs": 13.0827,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2617,7 +2980,7 @@
      "do": "report",
      "now": 40000,
      "summary": {
-      "gpuMs": 13.023,
+      "gpuMs": 13.011,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2627,7 +2990,7 @@
      "do": "report",
      "now": 41000,
      "summary": {
-      "gpuMs": 13.1015,
+      "gpuMs": 13.0936,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2637,7 +3000,7 @@
      "do": "report",
      "now": 42000,
      "summary": {
-      "gpuMs": 13.0231,
+      "gpuMs": 13.0181,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2647,7 +3010,7 @@
      "do": "report",
      "now": 43000,
      "summary": {
-      "gpuMs": 13.1016,
+      "gpuMs": 13.0982,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2657,7 +3020,7 @@
      "do": "report",
      "now": 44000,
      "summary": {
-      "gpuMs": 13.0232,
+      "gpuMs": 13.021,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2667,7 +3030,7 @@
      "do": "report",
      "now": 45000,
      "summary": {
-      "gpuMs": 13.1016,
+      "gpuMs": 13.1002,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2677,7 +3040,7 @@
      "do": "report",
      "now": 46000,
      "summary": {
-      "gpuMs": 13.0232,
+      "gpuMs": 13.0223,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2687,7 +3050,7 @@
      "do": "report",
      "now": 47000,
      "summary": {
-      "gpuMs": 13.1016,
+      "gpuMs": 13.101,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2697,7 +3060,7 @@
      "do": "report",
      "now": 48000,
      "summary": {
-      "gpuMs": 13.0232,
+      "gpuMs": 13.0228,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2707,7 +3070,7 @@
      "do": "report",
      "now": 49000,
      "summary": {
-      "gpuMs": 13.1016,
+      "gpuMs": 13.1013,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2717,7 +3080,7 @@
      "do": "report",
      "now": 50000,
      "summary": {
-      "gpuMs": 13.0232,
+      "gpuMs": 13.0231,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2727,7 +3090,7 @@
      "do": "report",
      "now": 51000,
      "summary": {
-      "gpuMs": 13.1016,
+      "gpuMs": 13.1015,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2901,16 +3264,13 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.35
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
      "now": 9000,
      "summary": {
-      "gpuMs": 9.5856,
+      "gpuMs": 8.0797,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2920,7 +3280,7 @@
      "do": "report",
      "now": 10000,
      "summary": {
-      "gpuMs": 10.5013,
+      "gpuMs": 8.0314,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2930,7 +3290,7 @@
      "do": "report",
      "now": 11000,
      "summary": {
-      "gpuMs": 11.2007,
+      "gpuMs": 8.0797,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2940,7 +3300,7 @@
      "do": "report",
      "now": 12000,
      "summary": {
-      "gpuMs": 11.5448,
+      "gpuMs": 8.0314,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2950,7 +3310,7 @@
      "do": "report",
      "now": 13000,
      "summary": {
-      "gpuMs": 11.8831,
+      "gpuMs": 8.0797,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2960,17 +3320,20 @@
      "do": "report",
      "now": 14000,
      "summary": {
-      "gpuMs": 11.9857,
+      "gpuMs": 8.0314,
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.35
+     }
     },
     {
      "do": "report",
      "now": 15000,
      "summary": {
-      "gpuMs": 12.1714,
+      "gpuMs": 9.5856,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2980,7 +3343,7 @@
      "do": "report",
      "now": 16000,
      "summary": {
-      "gpuMs": 12.172,
+      "gpuMs": 10.5013,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -2990,7 +3353,7 @@
      "do": "report",
      "now": 17000,
      "summary": {
-      "gpuMs": 12.2932,
+      "gpuMs": 11.2007,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3000,7 +3363,7 @@
      "do": "report",
      "now": 18000,
      "summary": {
-      "gpuMs": 12.2507,
+      "gpuMs": 11.5448,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3010,7 +3373,7 @@
      "do": "report",
      "now": 19000,
      "summary": {
-      "gpuMs": 12.3447,
+      "gpuMs": 11.8831,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3020,7 +3383,7 @@
      "do": "report",
      "now": 20000,
      "summary": {
-      "gpuMs": 12.2839,
+      "gpuMs": 11.9857,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3030,7 +3393,7 @@
      "do": "report",
      "now": 21000,
      "summary": {
-      "gpuMs": 12.3664,
+      "gpuMs": 12.1714,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3040,7 +3403,7 @@
      "do": "report",
      "now": 22000,
      "summary": {
-      "gpuMs": 12.298,
+      "gpuMs": 12.172,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3050,7 +3413,7 @@
      "do": "report",
      "now": 23000,
      "summary": {
-      "gpuMs": 12.3756,
+      "gpuMs": 12.2932,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3060,7 +3423,7 @@
      "do": "report",
      "now": 24000,
      "summary": {
-      "gpuMs": 12.3039,
+      "gpuMs": 12.2507,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3070,7 +3433,7 @@
      "do": "report",
      "now": 25000,
      "summary": {
-      "gpuMs": 12.3795,
+      "gpuMs": 12.3447,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3080,7 +3443,7 @@
      "do": "report",
      "now": 26000,
      "summary": {
-      "gpuMs": 12.3064,
+      "gpuMs": 12.2839,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3090,7 +3453,7 @@
      "do": "report",
      "now": 27000,
      "summary": {
-      "gpuMs": 12.3811,
+      "gpuMs": 12.3664,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3100,7 +3463,7 @@
      "do": "report",
      "now": 28000,
      "summary": {
-      "gpuMs": 12.3075,
+      "gpuMs": 12.298,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3110,7 +3473,7 @@
      "do": "report",
      "now": 29000,
      "summary": {
-      "gpuMs": 12.3818,
+      "gpuMs": 12.3756,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3120,7 +3483,7 @@
      "do": "report",
      "now": 30000,
      "summary": {
-      "gpuMs": 12.3079,
+      "gpuMs": 12.3039,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3130,7 +3493,7 @@
      "do": "report",
      "now": 31000,
      "summary": {
-      "gpuMs": 12.3821,
+      "gpuMs": 12.3795,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3140,7 +3503,7 @@
      "do": "report",
      "now": 32000,
      "summary": {
-      "gpuMs": 12.3081,
+      "gpuMs": 12.3064,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3150,7 +3513,7 @@
      "do": "report",
      "now": 33000,
      "summary": {
-      "gpuMs": 12.3822,
+      "gpuMs": 12.3811,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3160,7 +3523,7 @@
      "do": "report",
      "now": 34000,
      "summary": {
-      "gpuMs": 12.3082,
+      "gpuMs": 12.3075,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3170,7 +3533,7 @@
      "do": "report",
      "now": 35000,
      "summary": {
-      "gpuMs": 12.3823,
+      "gpuMs": 12.3818,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3180,7 +3543,7 @@
      "do": "report",
      "now": 36000,
      "summary": {
-      "gpuMs": 12.3082,
+      "gpuMs": 12.3079,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3190,7 +3553,7 @@
      "do": "report",
      "now": 37000,
      "summary": {
-      "gpuMs": 12.3823,
+      "gpuMs": 12.3821,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3200,7 +3563,7 @@
      "do": "report",
      "now": 38000,
      "summary": {
-      "gpuMs": 12.3082,
+      "gpuMs": 12.3081,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -3210,7 +3573,7 @@
      "do": "report",
      "now": 39000,
      "summary": {
-      "gpuMs": 12.3823,
+      "gpuMs": 12.3822,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -6605,7 +6968,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -13017,16 +13380,13 @@
       "fps": 50,
       "refreshMs": 20
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.35
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
      "now": 9000,
      "summary": {
-      "gpuMs": 9.5856,
+      "gpuMs": 8.0797,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13036,7 +13396,7 @@
      "do": "report",
      "now": 10000,
      "summary": {
-      "gpuMs": 10.5013,
+      "gpuMs": 8.0314,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13046,7 +13406,7 @@
      "do": "report",
      "now": 11000,
      "summary": {
-      "gpuMs": 11.2007,
+      "gpuMs": 8.0797,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13056,7 +13416,7 @@
      "do": "report",
      "now": 12000,
      "summary": {
-      "gpuMs": 11.5448,
+      "gpuMs": 8.0314,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13066,7 +13426,7 @@
      "do": "report",
      "now": 13000,
      "summary": {
-      "gpuMs": 11.8831,
+      "gpuMs": 8.0797,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13076,17 +13436,20 @@
      "do": "report",
      "now": 14000,
      "summary": {
-      "gpuMs": 11.9857,
+      "gpuMs": 8.0314,
       "fps": 50,
       "refreshMs": 20
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.35
+     }
     },
     {
      "do": "report",
      "now": 15000,
      "summary": {
-      "gpuMs": 12.1714,
+      "gpuMs": 9.5856,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13096,7 +13459,7 @@
      "do": "report",
      "now": 16000,
      "summary": {
-      "gpuMs": 12.172,
+      "gpuMs": 10.5013,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13106,7 +13469,7 @@
      "do": "report",
      "now": 17000,
      "summary": {
-      "gpuMs": 12.2932,
+      "gpuMs": 11.2007,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13116,7 +13479,7 @@
      "do": "report",
      "now": 18000,
      "summary": {
-      "gpuMs": 12.2507,
+      "gpuMs": 11.5448,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13126,7 +13489,7 @@
      "do": "report",
      "now": 19000,
      "summary": {
-      "gpuMs": 12.3447,
+      "gpuMs": 11.8831,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13136,7 +13499,7 @@
      "do": "report",
      "now": 20000,
      "summary": {
-      "gpuMs": 12.2839,
+      "gpuMs": 11.9857,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13146,7 +13509,7 @@
      "do": "report",
      "now": 21000,
      "summary": {
-      "gpuMs": 12.3664,
+      "gpuMs": 12.1714,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13156,7 +13519,7 @@
      "do": "report",
      "now": 22000,
      "summary": {
-      "gpuMs": 12.298,
+      "gpuMs": 12.172,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13166,7 +13529,7 @@
      "do": "report",
      "now": 23000,
      "summary": {
-      "gpuMs": 12.3756,
+      "gpuMs": 12.2932,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13176,7 +13539,7 @@
      "do": "report",
      "now": 24000,
      "summary": {
-      "gpuMs": 12.3039,
+      "gpuMs": 12.2507,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13186,7 +13549,7 @@
      "do": "report",
      "now": 25000,
      "summary": {
-      "gpuMs": 12.3795,
+      "gpuMs": 12.3447,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13196,7 +13559,7 @@
      "do": "report",
      "now": 26000,
      "summary": {
-      "gpuMs": 12.3064,
+      "gpuMs": 12.2839,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13206,7 +13569,7 @@
      "do": "report",
      "now": 27000,
      "summary": {
-      "gpuMs": 12.3811,
+      "gpuMs": 12.3664,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13216,7 +13579,7 @@
      "do": "report",
      "now": 28000,
      "summary": {
-      "gpuMs": 12.3075,
+      "gpuMs": 12.298,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13226,7 +13589,7 @@
      "do": "report",
      "now": 29000,
      "summary": {
-      "gpuMs": 12.3818,
+      "gpuMs": 12.3756,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13236,7 +13599,7 @@
      "do": "report",
      "now": 30000,
      "summary": {
-      "gpuMs": 12.3079,
+      "gpuMs": 12.3039,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13246,7 +13609,7 @@
      "do": "report",
      "now": 31000,
      "summary": {
-      "gpuMs": 12.3821,
+      "gpuMs": 12.3795,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13256,7 +13619,7 @@
      "do": "report",
      "now": 32000,
      "summary": {
-      "gpuMs": 12.3081,
+      "gpuMs": 12.3064,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13266,7 +13629,7 @@
      "do": "report",
      "now": 33000,
      "summary": {
-      "gpuMs": 12.3822,
+      "gpuMs": 12.3811,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13276,7 +13639,7 @@
      "do": "report",
      "now": 34000,
      "summary": {
-      "gpuMs": 12.3082,
+      "gpuMs": 12.3075,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13286,7 +13649,7 @@
      "do": "report",
      "now": 35000,
      "summary": {
-      "gpuMs": 12.3823,
+      "gpuMs": 12.3818,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13296,7 +13659,7 @@
      "do": "report",
      "now": 36000,
      "summary": {
-      "gpuMs": 12.3082,
+      "gpuMs": 12.3079,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13306,7 +13669,7 @@
      "do": "report",
      "now": 37000,
      "summary": {
-      "gpuMs": 12.3823,
+      "gpuMs": 12.3821,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13316,7 +13679,7 @@
      "do": "report",
      "now": 38000,
      "summary": {
-      "gpuMs": 12.3082,
+      "gpuMs": 12.3081,
       "fps": 50,
       "refreshMs": 20
      },
@@ -13326,7 +13689,7 @@
      "do": "report",
      "now": 39000,
      "summary": {
-      "gpuMs": 12.3823,
+      "gpuMs": 12.3822,
       "fps": 50,
       "refreshMs": 20
      },
@@ -14889,16 +15252,13 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.3
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
      "now": 22000,
      "summary": {
-      "gpuMs": 9.433,
+      "gpuMs": 8.1772,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14908,7 +15268,7 @@
      "do": "report",
      "now": 23000,
      "summary": {
-      "gpuMs": 10.2596,
+      "gpuMs": 8.1751,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14918,7 +15278,7 @@
      "do": "report",
      "now": 24000,
      "summary": {
-      "gpuMs": 10.6956,
+      "gpuMs": 8.093,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14928,7 +15288,7 @@
      "do": "report",
      "now": 25000,
      "summary": {
-      "gpuMs": 11.0852,
+      "gpuMs": 8.12,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14938,7 +15298,7 @@
      "do": "report",
      "now": 26000,
      "summary": {
-      "gpuMs": 11.229,
+      "gpuMs": 8.0574,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14948,7 +15308,7 @@
      "do": "report",
      "now": 27000,
      "summary": {
-      "gpuMs": 11.434,
+      "gpuMs": 8.0967,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14958,17 +15318,20 @@
      "do": "report",
      "now": 28000,
      "summary": {
-      "gpuMs": 11.4544,
+      "gpuMs": 8.0424,
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.3
+     }
     },
     {
      "do": "report",
      "now": 29000,
      "summary": {
-      "gpuMs": 11.5814,
+      "gpuMs": 9.3502,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14978,7 +15341,7 @@
      "do": "report",
      "now": 30000,
      "summary": {
-      "gpuMs": 11.5496,
+      "gpuMs": 10.108,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14988,7 +15351,7 @@
      "do": "report",
      "now": 31000,
      "summary": {
-      "gpuMs": 11.6436,
+      "gpuMs": 10.701,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -14998,7 +15361,7 @@
      "do": "report",
      "now": 32000,
      "summary": {
-      "gpuMs": 11.5898,
+      "gpuMs": 10.9808,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15008,7 +15371,7 @@
      "do": "report",
      "now": 33000,
      "summary": {
-      "gpuMs": 11.6699,
+      "gpuMs": 11.2717,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15018,7 +15381,7 @@
      "do": "report",
      "now": 34000,
      "summary": {
-      "gpuMs": 11.6068,
+      "gpuMs": 11.3495,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15028,7 +15391,7 @@
      "do": "report",
      "now": 35000,
      "summary": {
-      "gpuMs": 11.6811,
+      "gpuMs": 11.5128,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15038,7 +15401,7 @@
      "do": "report",
      "now": 36000,
      "summary": {
-      "gpuMs": 11.614,
+      "gpuMs": 11.5053,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15048,7 +15411,7 @@
      "do": "report",
      "now": 37000,
      "summary": {
-      "gpuMs": 11.6858,
+      "gpuMs": 11.6147,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15058,7 +15421,7 @@
      "do": "report",
      "now": 38000,
      "summary": {
-      "gpuMs": 11.617,
+      "gpuMs": 11.5711,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15068,7 +15431,7 @@
      "do": "report",
      "now": 39000,
      "summary": {
-      "gpuMs": 11.6877,
+      "gpuMs": 11.6577,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15078,7 +15441,7 @@
      "do": "report",
      "now": 40000,
      "summary": {
-      "gpuMs": 11.6183,
+      "gpuMs": 11.5989,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -15088,7 +15451,7 @@
      "do": "report",
      "now": 41000,
      "summary": {
-      "gpuMs": 11.3151,
+      "gpuMs": 11.3024,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15097,7 +15460,7 @@
      "do": "report",
      "now": 42000,
      "summary": {
-      "gpuMs": 11.0063,
+      "gpuMs": 10.9981,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15106,7 +15469,7 @@
      "do": "report",
      "now": 43000,
      "summary": {
-      "gpuMs": 10.9149,
+      "gpuMs": 10.9095,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15115,7 +15478,7 @@
      "do": "report",
      "now": 44000,
      "summary": {
-      "gpuMs": 10.7477,
+      "gpuMs": 10.7442,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15124,7 +15487,7 @@
      "do": "report",
      "now": 45000,
      "summary": {
-      "gpuMs": 10.7458,
+      "gpuMs": 10.7435,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15133,7 +15496,7 @@
      "do": "report",
      "now": 46000,
      "summary": {
-      "gpuMs": 10.6385,
+      "gpuMs": 10.637,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15142,7 +15505,7 @@
      "do": "report",
      "now": 47000,
      "summary": {
-      "gpuMs": 10.6743,
+      "gpuMs": 10.6734,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15151,7 +15514,7 @@
      "do": "report",
      "now": 48000,
      "summary": {
-      "gpuMs": 10.5923,
+      "gpuMs": 10.5917,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15160,7 +15523,7 @@
      "do": "report",
      "now": 49000,
      "summary": {
-      "gpuMs": 10.6442,
+      "gpuMs": 10.6438,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15169,7 +15532,7 @@
      "do": "report",
      "now": 50000,
      "summary": {
-      "gpuMs": 10.5728,
+      "gpuMs": 10.5725,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15178,7 +15541,7 @@
      "do": "report",
      "now": 51000,
      "summary": {
-      "gpuMs": 10.6314,
+      "gpuMs": 10.6312,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15187,7 +15550,7 @@
      "do": "report",
      "now": 52000,
      "summary": {
-      "gpuMs": 10.5646,
+      "gpuMs": 10.5645,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15196,7 +15559,7 @@
      "do": "report",
      "now": 53000,
      "summary": {
-      "gpuMs": 10.626,
+      "gpuMs": 10.6259,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15205,7 +15568,7 @@
      "do": "report",
      "now": 54000,
      "summary": {
-      "gpuMs": 10.5611,
+      "gpuMs": 10.561,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -15951,6 +16314,86 @@
      "do": "report",
      "now": 13000,
      "summary": {
+      "gpuMs": 8.427,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 14000,
+     "summary": {
+      "gpuMs": 8.3766,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 15000,
+     "summary": {
+      "gpuMs": 8.427,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 16000,
+     "summary": {
+      "gpuMs": 8.3766,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 17000,
+     "summary": {
+      "gpuMs": 8.427,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 18000,
+     "summary": {
+      "gpuMs": 8.3766,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 19000,
+     "summary": {
+      "gpuMs": 8.427,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 20000,
+     "summary": {
+      "gpuMs": 8.3766,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 21000,
+     "summary": {
       "gpuMs": 9.3,
       "fps": 60,
       "refreshMs": 16.68
@@ -15965,7 +16408,7 @@
    "source": "gen-tune.mjs"
   },
   {
-   "name": "contexts: a raise worked out in play does not land on a menu whose cost is unknown (the title may be dearer): it waits for the menu's own settled reading",
+   "name": "contexts: a raise worked out in play does not land on a menu whose cost is unknown (the title may be dearer): it waits for the menu's own settled reading, 7 s after the switch",
    "view": {
     "scale": 1,
     "minScale": 0.5,
@@ -15979,7 +16422,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -16003,7 +16446,7 @@
      "do": "report",
      "now": 4000,
      "summary": {
-      "gpuMs": 9,
+      "gpuMs": 8.982,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -16011,9 +16454,69 @@
     },
     {
      "do": "report",
-     "now": 4500,
+     "now": 5000,
      "summary": {
-      "gpuMs": 8.973,
+      "gpuMs": 9.018,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": 8.982,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": 9.018,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 8000,
+     "summary": {
+      "gpuMs": 8.982,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 9000,
+     "summary": {
+      "gpuMs": 9.018,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 8.982,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 11000,
+     "summary": {
+      "gpuMs": 9.018,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -16021,6 +16524,16 @@
      "expect": {
       "canvas": 1.25
      }
+    },
+    {
+     "do": "report",
+     "now": 12000,
+     "summary": {
+      "gpuMs": 8.982,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
     }
    ],
    "source": "gen-tune.mjs"
@@ -16040,7 +16553,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -16096,7 +16609,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -16182,7 +16695,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -16244,7 +16757,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -16970,7 +17483,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -17376,7 +17889,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -17542,16 +18055,13 @@
       "fps": 56,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.35
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
      "now": 9000,
      "summary": {
-      "gpuMs": 9.5856,
+      "gpuMs": 8.0797,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17561,7 +18071,7 @@
      "do": "report",
      "now": 10000,
      "summary": {
-      "gpuMs": 10.5013,
+      "gpuMs": 8.0314,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17571,7 +18081,7 @@
      "do": "report",
      "now": 11000,
      "summary": {
-      "gpuMs": 11.2007,
+      "gpuMs": 8.0797,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17581,7 +18091,7 @@
      "do": "report",
      "now": 12000,
      "summary": {
-      "gpuMs": 11.5448,
+      "gpuMs": 8.0314,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17591,7 +18101,7 @@
      "do": "report",
      "now": 13000,
      "summary": {
-      "gpuMs": 11.8831,
+      "gpuMs": 8.0797,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17601,17 +18111,20 @@
      "do": "report",
      "now": 14000,
      "summary": {
-      "gpuMs": 11.9857,
+      "gpuMs": 8.0314,
       "fps": 56,
       "refreshMs": 16.68
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.35
+     }
     },
     {
      "do": "report",
      "now": 15000,
      "summary": {
-      "gpuMs": 12.1714,
+      "gpuMs": 9.5856,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17621,7 +18134,7 @@
      "do": "report",
      "now": 16000,
      "summary": {
-      "gpuMs": 12.172,
+      "gpuMs": 10.5013,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17631,7 +18144,7 @@
      "do": "report",
      "now": 17000,
      "summary": {
-      "gpuMs": 12.2932,
+      "gpuMs": 11.2007,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17641,7 +18154,7 @@
      "do": "report",
      "now": 18000,
      "summary": {
-      "gpuMs": 12.2507,
+      "gpuMs": 11.5448,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17651,7 +18164,7 @@
      "do": "report",
      "now": 19000,
      "summary": {
-      "gpuMs": 12.3447,
+      "gpuMs": 11.8831,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17661,7 +18174,7 @@
      "do": "report",
      "now": 20000,
      "summary": {
-      "gpuMs": 12.2839,
+      "gpuMs": 11.9857,
       "fps": 56,
       "refreshMs": 16.68
      },
@@ -17671,7 +18184,7 @@
      "do": "report",
      "now": 21000,
      "summary": {
-      "gpuMs": 11.8979,
+      "gpuMs": 11.7028,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17680,7 +18193,7 @@
      "do": "report",
      "now": 22000,
      "summary": {
-      "gpuMs": 11.5295,
+      "gpuMs": 11.4035,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17689,7 +18202,7 @@
      "do": "report",
      "now": 23000,
      "summary": {
-      "gpuMs": 11.4045,
+      "gpuMs": 11.3221,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17698,7 +18211,7 @@
      "do": "report",
      "now": 24000,
      "summary": {
-      "gpuMs": 11.2107,
+      "gpuMs": 11.1575,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17707,7 +18220,7 @@
      "do": "report",
      "now": 25000,
      "summary": {
-      "gpuMs": 11.1961,
+      "gpuMs": 11.1613,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17716,7 +18229,7 @@
      "do": "report",
      "now": 26000,
      "summary": {
-      "gpuMs": 11.0761,
+      "gpuMs": 11.0536,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17725,7 +18238,7 @@
      "do": "report",
      "now": 27000,
      "summary": {
-      "gpuMs": 11.108,
+      "gpuMs": 11.0933,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17734,7 +18247,7 @@
      "do": "report",
      "now": 28000,
      "summary": {
-      "gpuMs": 11.0192,
+      "gpuMs": 11.0097,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17743,7 +18256,7 @@
      "do": "report",
      "now": 29000,
      "summary": {
-      "gpuMs": 11.0708,
+      "gpuMs": 11.0646,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17752,7 +18265,7 @@
      "do": "report",
      "now": 30000,
      "summary": {
-      "gpuMs": 10.9951,
+      "gpuMs": 10.9911,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17761,7 +18274,7 @@
      "do": "report",
      "now": 31000,
      "summary": {
-      "gpuMs": 11.0551,
+      "gpuMs": 11.0525,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17770,7 +18283,7 @@
      "do": "report",
      "now": 32000,
      "summary": {
-      "gpuMs": 10.985,
+      "gpuMs": 10.9833,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17779,7 +18292,7 @@
      "do": "report",
      "now": 33000,
      "summary": {
-      "gpuMs": 11.0485,
+      "gpuMs": 11.0473,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17788,7 +18301,7 @@
      "do": "report",
      "now": 34000,
      "summary": {
-      "gpuMs": 10.9807,
+      "gpuMs": 10.98,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17797,7 +18310,7 @@
      "do": "report",
      "now": 35000,
      "summary": {
-      "gpuMs": 11.0457,
+      "gpuMs": 11.0452,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17806,7 +18319,7 @@
      "do": "report",
      "now": 36000,
      "summary": {
-      "gpuMs": 10.9789,
+      "gpuMs": 10.9786,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17815,7 +18328,7 @@
      "do": "report",
      "now": 37000,
      "summary": {
-      "gpuMs": 11.0445,
+      "gpuMs": 11.0443,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17824,7 +18337,7 @@
      "do": "report",
      "now": 38000,
      "summary": {
-      "gpuMs": 10.9781,
+      "gpuMs": 10.978,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17833,7 +18346,7 @@
      "do": "report",
      "now": 39000,
      "summary": {
-      "gpuMs": 11.044,
+      "gpuMs": 11.0439,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17842,7 +18355,7 @@
      "do": "report",
      "now": 40000,
      "summary": {
-      "gpuMs": 10.9778,
+      "gpuMs": 10.9777,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17851,7 +18364,7 @@
      "do": "report",
      "now": 41000,
      "summary": {
-      "gpuMs": 11.0438,
+      "gpuMs": 11.0437,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17869,7 +18382,7 @@
      "do": "report",
      "now": 43000,
      "summary": {
-      "gpuMs": 11.0437,
+      "gpuMs": 11.0436,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -17896,7 +18409,7 @@
      "do": "report",
      "now": 46000,
      "summary": {
-      "gpuMs": 10.9776,
+      "gpuMs": 10.9775,
       "fps": 56,
       "refreshMs": 16.68
      }
@@ -19029,16 +19542,13 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.55
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
      "now": 9000,
      "summary": {
-      "gpuMs": 8.4609,
+      "gpuMs": 6.5008,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19048,7 +19558,7 @@
      "do": "report",
      "now": 10000,
      "summary": {
-      "gpuMs": 9.6768,
+      "gpuMs": 6.4619,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19058,7 +19568,7 @@
      "do": "report",
      "now": 11000,
      "summary": {
-      "gpuMs": 10.5632,
+      "gpuMs": 6.5008,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19068,7 +19578,7 @@
      "do": "report",
      "now": 12000,
      "summary": {
-      "gpuMs": 11.0352,
+      "gpuMs": 6.4619,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19078,7 +19588,7 @@
      "do": "report",
      "now": 13000,
      "summary": {
-      "gpuMs": 11.4515,
+      "gpuMs": 6.5008,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19088,17 +19598,20 @@
      "do": "report",
      "now": 14000,
      "summary": {
-      "gpuMs": 11.609,
+      "gpuMs": 6.4619,
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.55
+     }
     },
     {
      "do": "report",
      "now": 15000,
      "summary": {
-      "gpuMs": 11.8267,
+      "gpuMs": 8.4609,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19108,7 +19621,7 @@
      "do": "report",
      "now": 16000,
      "summary": {
-      "gpuMs": 11.8515,
+      "gpuMs": 9.6768,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19118,7 +19631,7 @@
      "do": "report",
      "now": 17000,
      "summary": {
-      "gpuMs": 11.9853,
+      "gpuMs": 10.5632,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19128,7 +19641,7 @@
      "do": "report",
      "now": 18000,
      "summary": {
-      "gpuMs": 11.954,
+      "gpuMs": 11.0352,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19138,7 +19651,7 @@
      "do": "report",
      "now": 19000,
      "summary": {
-      "gpuMs": 12.0523,
+      "gpuMs": 11.4515,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19148,7 +19661,7 @@
      "do": "report",
      "now": 20000,
      "summary": {
-      "gpuMs": 11.9972,
+      "gpuMs": 11.609,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19158,7 +19671,7 @@
      "do": "report",
      "now": 21000,
      "summary": {
-      "gpuMs": 13.3512,
+      "gpuMs": 13.0974,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19167,7 +19680,7 @@
      "do": "report",
      "now": 22000,
      "summary": {
-      "gpuMs": 14.0995,
+      "gpuMs": 13.9355,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19176,7 +19689,7 @@
      "do": "report",
      "now": 23000,
      "summary": {
-      "gpuMs": 14.7259,
+      "gpuMs": 14.6187,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19185,7 +19698,16 @@
      "do": "report",
      "now": 24000,
      "summary": {
-      "gpuMs": 14.9878,
+      "gpuMs": 14.9185,
+      "fps": 60,
+      "refreshMs": 16.68
+     }
+    },
+    {
+     "do": "report",
+     "now": 25000,
+     "summary": {
+      "gpuMs": 15.2614,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19195,18 +19717,9 @@
     },
     {
      "do": "report",
-     "now": 25000,
-     "summary": {
-      "gpuMs": 14.5028,
-      "fps": 60,
-      "refreshMs": 16.68
-     }
-    },
-    {
-     "do": "report",
      "now": 26000,
      "summary": {
-      "gpuMs": 14.0444,
+      "gpuMs": 14.5346,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19215,7 +19728,7 @@
      "do": "report",
      "now": 27000,
      "summary": {
-      "gpuMs": 13.8859,
+      "gpuMs": 14.2064,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19224,7 +19737,7 @@
      "do": "report",
      "now": 28000,
      "summary": {
-      "gpuMs": 13.6458,
+      "gpuMs": 13.8529,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19233,7 +19746,7 @@
      "do": "report",
      "now": 29000,
      "summary": {
-      "gpuMs": 13.6252,
+      "gpuMs": 13.7607,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19242,7 +19755,7 @@
      "do": "report",
      "now": 30000,
      "summary": {
-      "gpuMs": 13.4774,
+      "gpuMs": 13.5649,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19251,7 +19764,7 @@
      "do": "report",
      "now": 31000,
      "summary": {
-      "gpuMs": 13.5151,
+      "gpuMs": 13.5723,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19260,7 +19773,7 @@
      "do": "report",
      "now": 32000,
      "summary": {
-      "gpuMs": 13.4063,
+      "gpuMs": 13.4432,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19269,7 +19782,7 @@
      "do": "report",
      "now": 33000,
      "summary": {
-      "gpuMs": 13.4686,
+      "gpuMs": 13.4928,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19278,7 +19791,7 @@
      "do": "report",
      "now": 34000,
      "summary": {
-      "gpuMs": 13.3762,
+      "gpuMs": 13.3918,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19287,7 +19800,7 @@
      "do": "report",
      "now": 35000,
      "summary": {
-      "gpuMs": 13.4489,
+      "gpuMs": 13.4592,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19296,7 +19809,7 @@
      "do": "report",
      "now": 36000,
      "summary": {
-      "gpuMs": 13.3635,
+      "gpuMs": 13.3701,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19305,7 +19818,7 @@
      "do": "report",
      "now": 37000,
      "summary": {
-      "gpuMs": 13.4406,
+      "gpuMs": 13.445,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19314,7 +19827,7 @@
      "do": "report",
      "now": 38000,
      "summary": {
-      "gpuMs": 13.3581,
+      "gpuMs": 13.3609,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19323,7 +19836,7 @@
      "do": "report",
      "now": 39000,
      "summary": {
-      "gpuMs": 13.4371,
+      "gpuMs": 13.439,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19332,7 +19845,7 @@
      "do": "report",
      "now": 40000,
      "summary": {
-      "gpuMs": 13.3559,
+      "gpuMs": 13.357,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19341,7 +19854,7 @@
      "do": "report",
      "now": 41000,
      "summary": {
-      "gpuMs": 13.4357,
+      "gpuMs": 13.4364,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19350,7 +19863,7 @@
      "do": "report",
      "now": 42000,
      "summary": {
-      "gpuMs": 13.3549,
+      "gpuMs": 13.3554,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19359,7 +19872,7 @@
      "do": "report",
      "now": 43000,
      "summary": {
-      "gpuMs": 13.435,
+      "gpuMs": 13.4353,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19368,7 +19881,7 @@
      "do": "report",
      "now": 44000,
      "summary": {
-      "gpuMs": 13.3545,
+      "gpuMs": 13.3547,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19377,7 +19890,7 @@
      "do": "report",
      "now": 45000,
      "summary": {
-      "gpuMs": 13.4348,
+      "gpuMs": 13.4349,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19386,7 +19899,7 @@
      "do": "report",
      "now": 46000,
      "summary": {
-      "gpuMs": 13.3543,
+      "gpuMs": 13.3544,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19395,7 +19908,7 @@
      "do": "report",
      "now": 47000,
      "summary": {
-      "gpuMs": 13.4346,
+      "gpuMs": 13.4347,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19619,7 +20132,7 @@
     },
     {
      "do": "playRatio",
-     "expect": 1.346316
+     "expect": 1.334177
     }
    ],
    "source": "gen-tune.mjs"
@@ -19703,16 +20216,13 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.3
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
      "now": 9000,
      "summary": {
-      "gpuMs": 7.4651,
+      "gpuMs": 6.5008,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19722,7 +20232,7 @@
      "do": "report",
      "now": 10000,
      "summary": {
-      "gpuMs": 8.0436,
+      "gpuMs": 6.4619,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19732,7 +20242,7 @@
      "do": "report",
      "now": 11000,
      "summary": {
-      "gpuMs": 8.4994,
+      "gpuMs": 6.5008,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19742,7 +20252,7 @@
      "do": "report",
      "now": 12000,
      "summary": {
-      "gpuMs": 8.7118,
+      "gpuMs": 6.4619,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19752,7 +20262,7 @@
      "do": "report",
      "now": 13000,
      "summary": {
-      "gpuMs": 8.9364,
+      "gpuMs": 6.5008,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19762,17 +20272,20 @@
      "do": "report",
      "now": 14000,
      "summary": {
-      "gpuMs": 8.9942,
+      "gpuMs": 6.4619,
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.3
+     }
     },
     {
      "do": "report",
      "now": 15000,
      "summary": {
-      "gpuMs": 9.121,
+      "gpuMs": 7.4651,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19782,7 +20295,7 @@
      "do": "report",
      "now": 16000,
      "summary": {
-      "gpuMs": 9.1135,
+      "gpuMs": 8.0436,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19792,7 +20305,7 @@
      "do": "report",
      "now": 17000,
      "summary": {
-      "gpuMs": 9.199,
+      "gpuMs": 8.4994,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19802,7 +20315,7 @@
      "do": "report",
      "now": 18000,
      "summary": {
-      "gpuMs": 9.1639,
+      "gpuMs": 8.7118,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19812,7 +20325,7 @@
      "do": "report",
      "now": 19000,
      "summary": {
-      "gpuMs": 9.232,
+      "gpuMs": 8.9364,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19822,7 +20335,7 @@
      "do": "report",
      "now": 20000,
      "summary": {
-      "gpuMs": 9.1852,
+      "gpuMs": 8.9942,
       "fps": 60,
       "refreshMs": 16.68
      },
@@ -19832,7 +20345,7 @@
      "do": "report",
      "now": 21000,
      "summary": {
-      "gpuMs": 10.2178,
+      "gpuMs": 10.0929,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19841,7 +20354,7 @@
      "do": "report",
      "now": 22000,
      "summary": {
-      "gpuMs": 10.7882,
+      "gpuMs": 10.7075,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19850,7 +20363,7 @@
      "do": "report",
      "now": 23000,
      "summary": {
-      "gpuMs": 11.266,
+      "gpuMs": 11.2133,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19859,7 +20372,7 @@
      "do": "report",
      "now": 24000,
      "summary": {
-      "gpuMs": 11.4655,
+      "gpuMs": 11.4314,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19868,7 +20381,7 @@
      "do": "report",
      "now": 25000,
      "summary": {
-      "gpuMs": 11.7089,
+      "gpuMs": 11.6866,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19877,7 +20390,7 @@
      "do": "report",
      "now": 26000,
      "summary": {
-      "gpuMs": 11.7516,
+      "gpuMs": 11.7372,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19886,7 +20399,7 @@
      "do": "report",
      "now": 27000,
      "summary": {
-      "gpuMs": 11.896,
+      "gpuMs": 11.8866,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19895,7 +20408,7 @@
      "do": "report",
      "now": 28000,
      "summary": {
-      "gpuMs": 11.8725,
+      "gpuMs": 11.8664,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19904,7 +20417,7 @@
      "do": "report",
      "now": 29000,
      "summary": {
-      "gpuMs": 11.9751,
+      "gpuMs": 11.9711,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19913,7 +20426,7 @@
      "do": "report",
      "now": 30000,
      "summary": {
-      "gpuMs": 11.9236,
+      "gpuMs": 11.921,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19922,7 +20435,7 @@
      "do": "report",
      "now": 31000,
      "summary": {
-      "gpuMs": 12.0085,
+      "gpuMs": 12.0068,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19931,7 +20444,7 @@
      "do": "report",
      "now": 32000,
      "summary": {
-      "gpuMs": 11.9452,
+      "gpuMs": 11.9441,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19940,7 +20453,7 @@
      "do": "report",
      "now": 33000,
      "summary": {
-      "gpuMs": 12.0226,
+      "gpuMs": 12.0219,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19949,7 +20462,7 @@
      "do": "report",
      "now": 34000,
      "summary": {
-      "gpuMs": 11.9543,
+      "gpuMs": 11.9538,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19958,7 +20471,7 @@
      "do": "report",
      "now": 35000,
      "summary": {
-      "gpuMs": 12.0286,
+      "gpuMs": 12.0283,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19967,7 +20480,7 @@
      "do": "report",
      "now": 36000,
      "summary": {
-      "gpuMs": 11.9581,
+      "gpuMs": 11.9579,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19976,7 +20489,7 @@
      "do": "report",
      "now": 37000,
      "summary": {
-      "gpuMs": 12.0311,
+      "gpuMs": 12.031,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19985,7 +20498,7 @@
      "do": "report",
      "now": 38000,
      "summary": {
-      "gpuMs": 11.9598,
+      "gpuMs": 11.9597,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -19994,7 +20507,7 @@
      "do": "report",
      "now": 39000,
      "summary": {
-      "gpuMs": 12.0322,
+      "gpuMs": 12.0321,
       "fps": 60,
       "refreshMs": 16.68
      }
@@ -20206,7 +20719,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -20302,10 +20815,7 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true,
-     "expect": {
-      "canvas": 1.15
-     }
+     "mayRaise": true
     },
     {
      "do": "report",
@@ -20345,7 +20855,10 @@
       "fps": 60,
       "refreshMs": 16.68
      },
-     "mayRaise": true
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.15
+     }
     },
     {
      "do": "report",
@@ -27221,7 +27734,7 @@
    "steps": [
     {
      "do": "ready",
-     "now": -6000
+     "now": -12000
     },
     {
      "do": "report",
@@ -28422,6 +28935,778 @@
      },
      "mayRaise": true,
      "context": "menu"
+    }
+   ],
+   "source": "gen-tune.mjs"
+  },
+  {
+   "name": "trials: one that fails with play already started (60 fps held) goes back at the next good moment, not over the action",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -12000
+    },
+    {
+     "do": "report",
+     "now": 2500,
+     "summary": {
+      "gpuMs": 11.4798,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 11.4,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.1
+     }
+    },
+    {
+     "do": "report",
+     "now": 4000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 5000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 8000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 9000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 11000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 12000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 13000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 14000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 15000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 16000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 17000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 18000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 19000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 20000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 21000,
+     "summary": {
+      "gpuMs": 13.2,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1
+     }
+    }
+   ],
+   "source": "gen-tune.mjs"
+  },
+  {
+   "name": "trials: a failed one waiting for a good moment goes back at once when frames are missed",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 2,
+    "ceiling": 2,
+    "user": false,
+    "taaScale": 1,
+    "nativePixels": 1327104
+   },
+   "steps": [
+    {
+     "do": "ready",
+     "now": -12000
+    },
+    {
+     "do": "report",
+     "now": 2500,
+     "summary": {
+      "gpuMs": 11.4798,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 11.4,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "canvas": 1.1
+     }
+    },
+    {
+     "do": "report",
+     "now": 4000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 5000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 8000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 9000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 13.1736,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 11000,
+     "summary": {
+      "gpuMs": 13.2264,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "context": "play"
+    },
+    {
+     "do": "report",
+     "now": 12000,
+     "summary": {
+      "gpuMs": 13.6,
+      "fps": 54,
+      "refreshMs": 16.68
+     },
+     "context": "play",
+     "expect": {
+      "canvas": 1
+     }
+    }
+   ],
+   "source": "gen-tune.mjs"
+  },
+  {
+   "name": "a session resumed from a remembered TAA render scale (50%, under the mode's 67%) starts there, without the first seconds of missed frames, and still raises it by the figures",
+   "view": {
+    "scale": 1,
+    "minScale": 0.5,
+    "step": 0.05,
+    "tuneCeiling": 1,
+    "ceiling": 1,
+    "user": false,
+    "taaScale": 0.67,
+    "nativePixels": 5939136
+   },
+   "steps": [
+    {
+     "do": "resumeTaa",
+     "scale": 0.5
+    },
+    {
+     "do": "ready",
+     "now": 0
+    },
+    {
+     "do": "report",
+     "now": 3000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 4000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 5000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 6000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 7000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 8000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 9000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 10000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 11000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 12000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 13000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 14000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "taa": 0.6
+     }
+    },
+    {
+     "do": "report",
+     "now": 15000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 16000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 17000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 18000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 19000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 20000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 21000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true,
+     "expect": {
+      "taa": 0.67
+     }
+    },
+    {
+     "do": "report",
+     "now": 22000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 23000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 24000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 25000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 26000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 27000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 28000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 29000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 30000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 31000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 32000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 33000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 34000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 35000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 36000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 37000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 38000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 39000,
+     "summary": {
+      "gpuMs": 9.519,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
+    },
+    {
+     "do": "report",
+     "now": 40000,
+     "summary": {
+      "gpuMs": 9.481,
+      "fps": 60,
+      "refreshMs": 16.68
+     },
+     "mayRaise": true
     }
    ],
    "source": "gen-tune.mjs"

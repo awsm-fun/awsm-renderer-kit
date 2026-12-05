@@ -89,7 +89,11 @@ test('slow: the percentages (after it shows, in a live region apart from the but
 test('struggling: Settings opens them; Dismiss and Escape hide; the look is added once, words overridable', async () => {
   const container = new FakeElement('div');
   const keys = [];
-  globalThis.addEventListener = (type, fn) => type === 'keydown' && keys.push(fn);
+  const ups = [];
+  globalThis.addEventListener = (type, fn, options) => {
+    assert.equal(options?.capture, true, 'ahead of the page');
+    (type === 'keydown' ? keys : ups).push(fn);
+  };
   const banner = new TuneBanner({ settings, container, strugglingText: 'Too slow here.' });
   banner.show('struggling', { gpuMs: 25, fps: 40, budget: 16.7 });
   await banner.show('struggling', { gpuMs: 25, fps: 40, budget: 16.7 });
@@ -105,7 +109,22 @@ test('struggling: Settings opens them; Dismiss and Escape hide; the look is adde
   root.find('tune-banner-dismiss').dispatch('click');
   assert.equal(banner.isShown(), false);
   banner.show('struggling', {});
-  for (const fn of keys) fn({ key: 'Escape' });
+  const stopped = [];
+  const press = (list, extra = {}) => {
+    const event = { key: 'Escape', code: 'Escape', preventDefault() {}, stopImmediatePropagation: () => stopped.push(extra.type), ...extra };
+    for (const fn of list) fn(event);
+  };
+  press(keys, { type: 'down' });
   assert.equal(banner.isShown(), false, 'Escape');
+  press(ups, { type: 'up' });
+  assert.deepEqual(stopped, ['down', 'up'], 'neither the Escape nor its keyup reaches the page');
+  // Hidden: the next Escape is the page's.
+  press(keys, { type: 'down2' });
+  press(ups, { type: 'up2' });
+  assert.deepEqual(stopped, ['down', 'up']);
+  // Enter on its button: down and up stay in it.
+  const inside = [];
+  for (const type of ['keydown', 'keyup']) root.dispatch(type, { key: 'Enter', stopPropagation: () => inside.push(type) });
+  assert.deepEqual(inside, ['keydown', 'keyup']);
   delete globalThis.addEventListener;
 });

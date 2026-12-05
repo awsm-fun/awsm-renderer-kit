@@ -25,7 +25,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use awsm_renderer_kit_web::coarse_pointer;
-use awsm_renderer_kit_web::dom::{append, attr, el, el_text, on, set_shown, Modal, ModalOptions};
+use awsm_renderer_kit_web::dom::{
+    append, attr, el, el_text, on, on_with_capture, set_shown, Modal, ModalOptions,
+};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
@@ -125,8 +127,13 @@ pub struct AutoTuneHooks {
 pub const INPUT_IDLE_MS: f64 = 3000.0;
 
 /// Play's cost relative to a menu's, kept across sessions (the store's
-/// `tune_play`, `tune_play:<scene>`), is believed this long (ms).
+/// `tune_play`, `tune_play:<scene>`), is believed this long (ms); so is the
+/// last settled start (`tune_start[:<scene>]:<display>`).
 pub const PLAY_RATIO_TTL_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
+
+/// The levers count as settled after this long (ms) without a move, the
+/// frame rate held: remembered as the display's start.
+pub const START_SAVE_MS: f64 = 30_000.0;
 
 /// The input that makes a moment busy, and what is held down until let go.
 const INPUT_EVENTS: [&str; 10] = [
@@ -168,6 +175,11 @@ struct TuneExtra {
     /// The scene key for play's cost, and the ratio stored under it.
     scene: RefCell<String>,
     stored_ratio: Cell<Option<f64>>,
+    /// The display's remembered start, applied (once); the last lever move;
+    /// the start last stored.
+    resumed: Cell<bool>,
+    last_change: Cell<Option<f64>>,
+    saved_start: RefCell<Option<String>>,
 }
 
 struct Dom {
@@ -313,6 +325,9 @@ impl SettingsPanel {
                 held: RefCell::new(std::collections::HashSet::new()),
                 scene: RefCell::new(String::new()),
                 stored_ratio: Cell::new(None),
+                resumed: Cell::new(false),
+                last_change: Cell::new(None),
+                saved_start: RefCell::new(None),
             }),
         }
     }
@@ -414,6 +429,9 @@ impl SettingsPanel {
             self.emit_resize();
         }
         *self.tune_extra.queued.borrow_mut() = None;
+        self.forget_starts();
+        self.tune_extra.resumed.set(true);
+        self.tune_extra.last_change.set(Some(now_ms()));
         let reset_taa = {
             let mut inner = self.inner.borrow_mut();
             inner
@@ -429,6 +447,8 @@ impl SettingsPanel {
     /// default, TAA back at the mode's own scale (posted to the worker).
     pub fn cost_changed(&self) {
         *self.tune_extra.queued.borrow_mut() = None;
+        self.tune_extra.resumed.set(true);
+        self.tune_extra.last_change.set(Some(now_ms()));
         let reset_taa = {
             let mut inner = self.inner.borrow_mut();
             inner
@@ -691,6 +711,9 @@ impl SettingsPanel {
             return;
         }
         let idle = self.input_idle();
+        if !self.tune_extra.resumed.get() {
+            self.resume_start(&summary);
+        }
         let (outcome, may, open) = {
             let mut inner = self.inner.borrow_mut();
             if inner.compiling_until.is_some_and(|until| now_ms() < until) {
@@ -698,8 +721,10 @@ impl SettingsPanel {
             }
             let open = inner.dom.settings.is_open();
             let may = may_raise.unwrap_or(idle) || open;
+            // The Settings open make a good moment, not a menu: the frames
+            // behind are still the app's.
             let context = context.unwrap_or(match may_raise {
-                Some(_) => TuneContext::from_may_raise(may),
+                Some(named) => TuneContext::from_may_raise(named),
                 None => TuneContext::Play,
             });
             let view = inner.tune_view();
@@ -712,10 +737,121 @@ impl SettingsPanel {
                 open,
             )
         };
+        if outcome.canvas.is_some() || outcome.taa.is_some() {
+            self.tune_extra.last_change.set(Some(now_ms()));
+        }
         // The banner: a good moment with no input (an app that passes `true`
         // for every report still gets no banner over the action).
         self.apply_tune(outcome, may && (idle || open));
         self.persist_play_ratio();
+        self.remember_start(&summary);
+    }
+
+    fn start_key(&self) -> String {
+        let inner = self.inner.borrow();
+        let (w, h) = inner.resolution.native_size();
+        let dpr = inner.resolution.dpr();
+        let scene = self.tune_extra.scene.borrow();
+        let scene = if scene.is_empty() {
+            String::new()
+        } else {
+            format!(":{scene}")
+        };
+        format!(
+            "{}{scene}:{}x{}@{dpr}",
+            inner.store.key("tune_start"),
+            (w / dpr).round(),
+            (h / dpr).round()
+        )
+    }
+
+    /// The display's last settled start, if lower than the default (never
+    /// higher: a raise is earned by measurement), at the first report (when
+    /// the refresh is known): a machine that needed the lowering does not
+    /// replay the missed frames each visit. The figures still raise it later.
+    fn resume_start(&self, summary: &TuneSummary) {
+        self.tune_extra.resumed.set(true);
+        self.tune_extra.last_change.set(Some(now_ms()));
+        let view = self.inner.borrow().tune_view();
+        if view.user {
+            return;
+        }
+        let Some((canvas, taa, budget)) = awsm_renderer_kit_web::storage::get(&self.start_key())
+            .and_then(|value| parse_start(&value, js_sys::Date::now()))
+        else {
+            return;
+        };
+        if (budget - crate::frame_budget(summary.refresh_ms)).abs() > 0.3 {
+            return;
+        }
+        if let (Some(taa), Some(own)) = (taa, view.taa_scale) {
+            if taa < own - 1e-3 {
+                if let Some(tuner) = self.inner.borrow_mut().tuner.as_mut() {
+                    tuner.resume_taa(Some(taa));
+                }
+                if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
+                    (hooks.post_taa_scale)(taa as f32);
+                }
+                self.tune_log(&format!(
+                    "resumed: TAA render scale {}% (this display's last)",
+                    ResolutionPolicy::percent(taa)
+                ));
+            }
+        }
+        if canvas < view.scale - 1e-3 {
+            if let Some(applied) = self.set_auto_scale(canvas) {
+                self.tune_log(&format!(
+                    "resumed: resolution {}% (this display's last)",
+                    ResolutionPolicy::percent(applied)
+                ));
+            }
+        }
+    }
+
+    /// Settled (no move for [`START_SAVE_MS`], the frame rate held, the scale
+    /// the tuner's): remembered for this display.
+    fn remember_start(&self, summary: &TuneSummary) {
+        let view = self.inner.borrow().tune_view();
+        let settled = self
+            .tune_extra
+            .last_change
+            .get()
+            .is_some_and(|at| now_ms() - at >= START_SAVE_MS);
+        let budget = crate::frame_budget(summary.refresh_ms);
+        let holding = summary.fps.is_some_and(|fps| fps >= 1000.0 / budget * 0.95);
+        if view.user || !settled || !holding {
+            return;
+        }
+        let taa = self
+            .inner
+            .borrow()
+            .tuner
+            .as_ref()
+            .and_then(|tuner| tuner.taa_scale());
+        let value = format!(
+            "{:.2},{},{budget:.2}",
+            view.scale,
+            taa.map_or(String::new(), |t| format!("{t:.2}"))
+        );
+        if self.tune_extra.saved_start.borrow().as_deref() == Some(value.as_str()) {
+            return;
+        }
+        awsm_renderer_kit_web::storage::set(
+            &self.start_key(),
+            &format!("{value},{}", js_sys::Date::now()),
+        );
+        *self.tune_extra.saved_start.borrow_mut() = Some(value);
+    }
+
+    /// Auto: every remembered start goes.
+    fn forget_starts(&self) {
+        *self.tune_extra.saved_start.borrow_mut() = None;
+        let prefix = self.inner.borrow().store.key("tune_start");
+        for key in awsm_renderer_kit_web::storage::keys() {
+            if key.starts_with(&prefix) {
+                awsm_renderer_kit_web::storage::remove(&key);
+            }
+        }
     }
 
     /// No input for [`INPUT_IDLE_MS`] and nothing held (a gamepad in use
@@ -916,26 +1052,43 @@ impl SettingsPanel {
         append(&actions, &dismiss);
         append(&root, &text);
         append(&root, &actions);
-        // Keys pressed on its buttons stay here (a game listening on the
-        // window does not see Enter or Space).
-        on(&root, "keydown", |event| {
-            if event
-                .dyn_ref::<KeyboardEvent>()
-                .is_some_and(|key| key.key() != "Escape")
-            {
-                event.stop_propagation();
-            }
-        });
-        // Escape dismisses it.
-        let shown = root.clone();
-        if let Some(window) = web_sys::window() {
-            on(&window, "keydown", move |event| {
-                if !shown.hidden()
-                    && event
-                        .dyn_ref::<KeyboardEvent>()
-                        .is_some_and(|key| key.key() == "Escape")
+        // Keys pressed on its buttons stay here, down and up (a game
+        // listening on the window does not see Enter or Space).
+        for kind in ["keydown", "keyup"] {
+            on(&root, kind, |event| {
+                if event
+                    .dyn_ref::<KeyboardEvent>()
+                    .is_some_and(|key| key.key() != "Escape")
                 {
-                    set_shown(&shown, false);
+                    event.stop_propagation();
+                }
+            });
+        }
+        // Escape, while it shows: dismissed here, first (capture on the
+        // window), and the page sees neither the key nor its release.
+        let shown = root.clone();
+        let swallowed = Rc::new(RefCell::new(std::collections::HashSet::<String>::new()));
+        if let Some(window) = web_sys::window() {
+            let gone = swallowed.clone();
+            on_with_capture(&window, "keydown", true, move |event| {
+                let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
+                    return;
+                };
+                if key.key() != "Escape" || shown.hidden() {
+                    return;
+                }
+                set_shown(&shown, false);
+                gone.borrow_mut().insert(key.code());
+                event.prevent_default();
+                event.stop_immediate_propagation();
+            });
+            on_with_capture(&window, "keyup", true, move |event| {
+                let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
+                    return;
+                };
+                if swallowed.borrow_mut().remove(&key.code()) {
+                    event.prevent_default();
+                    event.stop_immediate_propagation();
                 }
             });
         }
@@ -1288,6 +1441,24 @@ fn add_banner_style(document: &web_sys::Document) {
         style.set_text_content(Some(TUNE_BANNER_CSS));
         let _ = head.prepend_with_node_1(&style);
     }
+}
+
+/// A stored start (`"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"`), if
+/// recent: canvas, TAA scale, budget.
+fn parse_start(value: &str, now_epoch: f64) -> Option<(f64, Option<f64>, f64)> {
+    let parts: Vec<&str> = value.split(',').collect();
+    let [canvas, taa, budget, at] = parts.as_slice() else {
+        return None;
+    };
+    let canvas = canvas.parse::<f64>().ok().filter(|c| c.is_finite())?;
+    let taa = if taa.is_empty() {
+        None
+    } else {
+        Some(taa.parse::<f64>().ok().filter(|t| t.is_finite())?)
+    };
+    let budget = budget.parse::<f64>().ok().filter(|b| b.is_finite())?;
+    let at = at.parse::<f64>().ok()?;
+    (now_epoch - at <= PLAY_RATIO_TTL_MS).then_some((canvas, taa, budget))
 }
 
 /// A stored play ratio (`"1.300,<epoch ms>"`), if recent.

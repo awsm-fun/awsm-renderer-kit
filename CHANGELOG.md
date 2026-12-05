@@ -69,18 +69,59 @@ fuzzed against each other:
   13.8). `RAISE_WARMUP_MS`: the first seconds read light because the GPU is
   still in the fast state, not because of a fixed cost.
 
+Browser validation follow-ups (Dreidel Derby on the M1 Max, 2026-12-05):
+
+- **Raises go by where the reading is heading.** A raise from the reading
+  waits `RAISE_SETTLE_MS` (7 s) after a lever move or a context change and
+  goes by the settled reading or its heading (the report before plus the
+  change over the stats' EMA), whichever is higher. Three of six loads had
+  raised 130% → 145% 4 s after a move on a reading still a few percent
+  short (title 84–85% against its 82% aim, play peaks 75–78%). Simulated
+  with ±0.6% reading noise: raises kept over 84.5% 6 → 0 of 200 loads.
+- **A failed trial goes back at the next good moment** when the frame rate
+  holds (at once on missed frames), so a verdict that lands after play has
+  started makes no resize over the action (observed: 150% → 140% at the
+  countdown/play boundary at 60 fps). Chosen over requiring a longer menu
+  before a trial: it is the one that rules out a mid-play resize.
+- **The settings-open context.** With the app's `mayRaise` named, the
+  Settings open make a good moment but no longer turn the context into a
+  menu (the frames behind are the app's).
+- **The banner takes its keys.** Escape while it shows is caught in the
+  capture phase on the window: it dismisses the banner and neither the
+  Escape nor its keyup reaches the page's handlers (a game would pause).
+  Keys pressed on its buttons stay in it, keyup too (Enter/Space keyups
+  leaked). Hidden, it takes nothing.
+- **A remembered start.** The adapters keep the levers the tuner settled
+  at (no move for 30 s, `START_SAVE_MS`; the frame rate held; the scale the
+  tuner's) per display: `<prefix>tune_start[:<scene>]:<css w>x<css
+  h>@<dpr>` = `"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"`, 30 days.
+  The next session, at its first report on the same display and refresh
+  budget, resumes each lever that is lower than the default
+  (`TunePolicy::resume_taa` / `resumeTaa`, `set_auto_scale`), never a
+  higher one; the normal raise path takes them back up. Auto forgets them,
+  `?reset` clears them. Observed: every load at 1512x982 dpr 2 spent ~5 s
+  at 53–56 fps at TAA 67% before dropping to 50%; simulated, 4 s a load →
+  0.
+- **The first raise waits 14 s** (`RAISE_WARMUP_MS`, was 8 s). Measured: a
+  slow-state load stepped up on its own at ~11 s (an unchanged frame at
+  ~66% busy, 10.9–11.2 → 8.3 ms by 15 s), before any trial. Simulated with
+  that behaviour: 3 moves and 140 s to reach 135% → 1–2 moves and 17–52 s;
+  a fast-state load's first raise comes 6 s later.
+
 API, all additive unless marked:
 
 - `awsm-renderer-settings` core: `TuneContext` (`from_may_raise`),
   `TunePolicy::report_in(now, &summary, &view, may_raise, context)`
   (`report` = `report_in` with `TuneContext::from_may_raise(may_raise)`),
   `TunePolicy::play_ratio()`, `TunePolicy::seed_play_ratio(Option<f64>)`,
+  `TunePolicy::resume_taa(Option<f64>)`, `ResolutionState::native_size()`,
   `TuneBannerUi` (`text`), `TUNE_BANNER_CSS`. `SettingsStore::reset_keys`
   also clears `tune_play` / `tune_play:*`.
 - `ui`: `SettingsPanel::tune_in(summary, may_raise: Option<bool>, context:
   Option<TuneContext>)`, `set_tune_banner(Option<TuneBannerUi>)`,
   `show_tune_banner(Option<Advice>)`, `set_tune_scene(&str)`,
-  `INPUT_IDLE_MS`, `PLAY_RATIO_TTL_MS`. The panel keeps play's ratio under
+  `INPUT_IDLE_MS`, `PLAY_RATIO_TTL_MS`, `START_SAVE_MS`. The panel keeps
+  the display's start under `<prefix>tune_start…`. The panel keeps play's ratio under
   `<prefix>tune_play[:<scene>]`. **Changed:** `AutoTuneHooks {
   on_struggling: None }` / `{ on_advice: None }` now shows the banner (was
   nothing). web-sys features added: `CssStyleSheet`, `Gamepad`,
@@ -88,10 +129,12 @@ API, all additive unless marked:
   `PointerEvent`, `Storage`, `StyleSheet`, `Touch`, `TouchEvent`,
   `TouchList`.
 - JS `tune.js`: `TunePolicy.report(now, summary, view, mayRaise, context)`
-  (fifth argument optional), `playRatio()`, `seedPlayRatio(r)`;
+  (fifth argument optional), `playRatio()`, `seedPlayRatio(r)`,
+  `resumeTaa(scale)`;
   `Tuner.report(report, mayRaise, context)`; `new Tuner({ banner, scene })`,
   `tuner.showBanner(kind, detail)`, `tuner.setScene(key)`; exports
-  `contextOf`, `parsePlayRatio`, `INPUT_IDLE_MS`, `PLAY_RATIO_TTL_MS`,
+  `contextOf`, `parsePlayRatio`, `parseStart`, `INPUT_IDLE_MS`,
+  `PLAY_RATIO_TTL_MS`, `START_SAVE_MS`, `RAISE_SETTLE_MS`,
   `GPU_MENU_AIM`, `TRIAL_KEEP`, `TRIAL_FIRST_KEEP`, `HEAVY_HOLD_REPORTS`,
   `PROBE_FALL_SHARE`, `FLIP_MIN`, `FLIP_MAX`, `STATS_EMA`, `TRIAL_AGREE`,
   `TRIAL_WATCH_MS`, `TRIAL_BACKOFF_MS`, `TRIAL_MAX`, `CONTEXT_SETTLE_MS`,
@@ -102,8 +145,10 @@ API, all additive unless marked:
   is now "no input (keys, pointer, wheel, touch, a gamepad) for 3 s and
   nothing held down", every reading play's. **Changed:** `onAdvice` /
   `onStruggling` left out show the banner.
-- JS `settings.js`: `settings.prefix()`; `resetKeys` also clears
-  `tune_play` / `tune_play:*`.
+- JS `settings.js`: `settings.prefix()`, `settings.displayKey()`,
+  `ResolutionState.nativeSize()`; `resetKeys` also clears `tune_play` /
+  `tune_play:*` / `tune_start*`. `SettingsStore::reset_keys` likewise.
+  **Changed:** `RAISE_WARMUP_MS` 8 s → 14 s (both twins).
 - New file `js/tune-banner.js` (`TuneBanner`, `TUNE_BANNER_UI`,
   `TUNE_BANNER_CSS`, `bannerText`). `tune.js` loads it with a dynamic
   `import()` when it first shows the banner, so a page whose copy lacks it
@@ -122,7 +167,7 @@ API, all additive unless marked:
 - `examples/ui-harness`: the Rust panel's auto-tuner without hooks;
   `harness.banner(kind)`, `harness.tune(gpuMs, fps, mayRaise)`.
 - `fixtures/tune.json`: report steps may carry `context`; new steps
-  `seedPlayRatio` and `playRatio`; generated cases (`"source":
+  `seedPlayRatio`, `playRatio` and `resumeTaa`; generated cases (`"source":
   "gen-tune.mjs"`, from `fixtures/gen-tune.mjs`, a model GPU with two power
   states; `scripts/check.sh` checks they are current). 0.1.8 cases changed
   where 0.1.9 behaves otherwise, each renamed to say so: the 1536x864 case
@@ -135,7 +180,12 @@ API, all additive unless marked:
   for 7 s before the raises in reverse); the no-GPU case (95% line, holds at
   58 fps); the play-dearer case (play runs 6 s, long enough to teach); the
   take-back case (back to 100%, where the raise came from); lowerings land
-  where the cost model says (TAA 0.9 instead of 0.95, and so on).
+  where the cost model says (TAA 0.9 instead of 0.95, and so on). For the
+  14 s warm-up and the 7 s settle, the hand-made cases start `ready` at
+  −12 s instead of −6 s and gained the later reports at which their raise
+  now happens; two cases in the browser follow-ups' terms (a failed trial
+  waiting for a good moment, at once on missed frames) and a resumed TAA
+  scale raised back by the figures.
 
 Migrating (bump the crates' tag to `v0.1.9`, then re-sync `js/`):
 

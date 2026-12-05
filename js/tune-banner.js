@@ -23,8 +23,10 @@
 // `:where(…)`, zero specificity: any rule of the app's wins.
 //
 // The text is a polite live region (role="status", the buttons outside it),
-// set just after the banner is displayed so it is announced; Escape
-// dismisses it.
+// set just after the banner is displayed so it is announced. Escape
+// dismisses it, and neither that Escape nor its keyup reaches the page's
+// own key handlers (a game would pause); keys pressed on its buttons (Enter,
+// Space) stay in it, down and up. Hidden, it takes no keys.
 
 import { el, setShown } from './kit-web.js';
 
@@ -141,14 +143,37 @@ export class TuneBanner {
     dismiss.type = 'button';
     actions.append(this.#action, dismiss);
     root.append(this.#text, actions);
-    // Keys pressed on its buttons stay here (a game listening on the window
-    // does not see Enter or Space).
-    root.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') event.stopPropagation();
-    });
-    globalThis.addEventListener?.('keydown', (event) => {
-      if (event.key === 'Escape' && this.isShown()) this.hide();
-    });
+    // Keys pressed on its buttons stay here, down and up (a game listening
+    // on the window does not see Enter or Space).
+    for (const type of ['keydown', 'keyup']) {
+      root.addEventListener(type, (event) => {
+        if (event.key !== 'Escape') event.stopPropagation();
+      });
+    }
+    // Escape, while it shows: dismissed here, first (capture), and the page
+    // sees neither the key nor its release.
+    const swallowed = new Set();
+    globalThis.addEventListener?.(
+      'keydown',
+      (event) => {
+        if (event.key !== 'Escape' || !this.isShown()) return;
+        this.hide();
+        swallowed.add(event.code || event.key);
+        event.preventDefault?.();
+        event.stopImmediatePropagation?.();
+      },
+      { capture: true },
+    );
+    globalThis.addEventListener?.(
+      'keyup',
+      (event) => {
+        const code = event.code || event.key;
+        if (!swallowed.delete(code)) return;
+        event.preventDefault?.();
+        event.stopImmediatePropagation?.();
+      },
+      { capture: true },
+    );
     this.#action.addEventListener('click', () => {
       this.hide();
       if (this.#kind === 'slow') this.#settings.useAuto();

@@ -60,8 +60,8 @@ export const SETTINGS_TYPES = [
 
 // The keys `?reset` clears that are present now: the kit's own (`res_scale`,
 // `res_pixels`, `aa`, `stats`, every `stats_open_*`, 0.1.6's `ss` /
-// `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*`), the legacy pair, and
-// the app's
+// `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*` / `tune_start:*`), the
+// legacy pair, and the app's
 // `extraKeys` (full keys). Nothing else under the prefix: a game's best
 // score or progress survives.
 export function resetKeys({ prefix, extraKeys = [], legacyAaKeys = null }) {
@@ -75,7 +75,10 @@ export function resetKeys({ prefix, extraKeys = [], legacyAaKeys = null }) {
   ];
   const open = `${prefix}stats_open_`;
   const play = `${prefix}tune_play`;
-  keys.push(...storageKeys().filter((key) => key.startsWith(open) || key === play || key.startsWith(`${play}:`)));
+  const start = `${prefix}tune_start`;
+  keys.push(
+    ...storageKeys().filter((key) => key.startsWith(open) || key === play || key.startsWith(`${play}:`) || key.startsWith(start)),
+  );
   if (legacyAaKeys) keys.push(...legacyAaKeys);
   keys.push(...extraKeys);
   return keys;
@@ -229,6 +232,11 @@ export class ResolutionState {
 
   #userHolds() {
     return this.#userScale !== null && this.nativePixels <= this.#userPixels * USER_SCALE_GROWTH;
+  }
+
+  // The canvas's width and height in device pixels, before the scale.
+  nativeSize() {
+    return { width: this.#nativeW, height: this.#nativeH };
   }
 
   // The canvas's size in device pixels, before the scale.
@@ -587,10 +595,18 @@ export class Settings {
     this.#build(container);
   }
 
-  // The app's storage prefix (0.1.9: the auto-tuner keeps play's cost under
-  // it).
+  // The app's storage prefix (0.1.9: the auto-tuner keeps play's cost and
+  // its last settled start under it).
   prefix() {
     return this.#prefix;
+  }
+
+  // This display, for what the auto-tuner remembers of it: the canvas's CSS
+  // size and the pixel ratio ("1512x982@2").
+  displayKey() {
+    const { width, height } = this.#resolution.nativeSize();
+    const dpr = this.#resolution.dpr;
+    return `${Math.round(width / dpr)}x${Math.round(height / dpr)}@${dpr}`;
   }
 
   // The canvas's backing-store size in device pixels.

@@ -15,7 +15,9 @@
 // title (depth of field) 8.05 / 13.8; affine in the canvas pixels, and in
 // TAA's render scale squared. In the slow ("Medium") state every pass is 1.4×
 // (a Metal trace: 7.67 vs 10.09 ms busy, the same frame; the stats read 8.0 vs
-// 11.3). macOS steps the GPU up when frames run long: here, over 75% busy.
+// 11.3). macOS steps the GPU up when frames run long: here, over 75% busy (a
+// model; measured 2026-12-05 it also stepped up with time alone, at ~66% busy
+// after ~10 s: the review's harness covers that).
 // The stats smooth the GPU time (EMA 0.35 a ~1 s window); the frame rate is
 // 60 while the GPU fits the frame.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -81,6 +83,10 @@ function makeCase(name, view, want, script) {
     resized(now) {
       policy.resized(now);
       steps.push({ do: 'resized', now });
+    },
+    resumeTaa(scale) {
+      policy.resumeTaa(scale);
+      steps.push({ do: 'resumeTaa', scale });
     },
     seedPlayRatio(ratio) {
       policy.seedPlayRatio(ratio);
@@ -245,7 +251,7 @@ cases.push(
       assert.deepEqual(moves(outs), [1.1, 1, 1.1, 1], `moves ${moves(outs)}`);
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       // A menu, not a good moment (the app said so): the frame's fastest.
       for (const now of [3000, 3500]) c.report(now, { gpuMs: now === 3000 ? 8.05 : 8.0, fps: 60 }, { context: 'menu' });
       // A minute later, at a good moment: the same frame at 11.6 (70%), a
@@ -344,32 +350,32 @@ cases.push(
     ddView(),
     (outs, view) => {
       const applied = outs.find((o) => o.canvas !== null);
-      assert.ok(applied && applied.context === 'play' && applied.now === 13_000, JSON.stringify(applied));
+      assert.ok(applied && applied.context === 'play' && applied.now === 21_000, JSON.stringify(applied));
       assert.ok(view.scale > 1);
     },
     (c) => {
       const gpu = new Gpu({ model: DD });
       c.ready(0);
-      c.run(gpu, { from: 3000, to: 12_000, context: 'play', named: true });
+      c.run(gpu, { from: 3000, to: 20_000, context: 'play', named: true });
       // The countdown: the first report is still settling (the scene moved).
-      c.report(13_000, { gpuMs: 9.3, fps: 60 }, { mayRaise: true, context: 'play' });
+      c.report(21_000, { gpuMs: 9.3, fps: 60 }, { mayRaise: true, context: 'play' });
     },
   ),
 );
 
 cases.push(
   makeCase(
-    "contexts: a raise worked out in play does not land on a menu whose cost is unknown (the title may be dearer): it waits for the menu's own settled reading",
+    "contexts: a raise worked out in play does not land on a menu whose cost is unknown (the title may be dearer): it waits for the menu's own settled reading, 7 s after the switch",
     ddView(),
     (outs) => {
       const at = outs.filter((o) => o.canvas !== null).map((o) => o.now);
-      assert.deepEqual(at, [4500], `raised at ${at}`);
+      assert.deepEqual(at, [11_000], `raised at ${at}`);
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       c.steady(3500, 8.4); // play: a raise fits, kept for a good moment
-      c.report(4000, { gpuMs: 9.0, fps: 60 }, { mayRaise: true }); // the title, unsettled
-      c.report(4500, { gpuMs: 9.0 * 0.997, fps: 60 }, { mayRaise: true }); // settled: its own raise
+      // The title: not on play's figures; its own once settled and 7 s on.
+      for (let now = 4000; now <= 12_000; now += 1000) c.report(now, { gpuMs: 9.0 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { mayRaise: true });
     },
   ),
 );
@@ -384,7 +390,7 @@ cases.push(
       assert.equal(back.fps, 52);
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       c.steady(3000, 11.4, { mayRaise: true }); // 68%: no raise fits; a trial does
       c.report(6000, { gpuMs: 12.9, fps: 52 }, { mayRaise: true });
     },
@@ -403,7 +409,7 @@ cases.push(
       assert.equal(moves(outs)[0], 0.85);
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       for (let now = 4000; now <= 8000; now += 1000) c.report(now, { gpuMs: 15 * (now % 2000 ? 1.003 : 0.997), fps: 60 });
       for (let now = 11_000; now <= 12_000; now += 1000) c.report(now, { gpuMs: 15 * (now % 2000 ? 1.003 : 0.997), fps: 52 });
     },
@@ -419,7 +425,7 @@ cases.push(
       assert.ok(outs.some((o) => o.taa !== null && o.taa < 1), 'then TAA');
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       for (let now = 3000; now <= 4000; now += 1000) c.report(now, { gpuMs: 25 * (now % 2000 ? 1.003 : 0.997), fps: 40 });
       for (let now = 7000; now <= 8000; now += 1000) c.report(now, { gpuMs: 19 * (now % 2000 ? 1.003 : 0.997), fps: 50 });
     },
@@ -439,7 +445,7 @@ cases.push(
       assert.ok(advised[0].fps < 57, 'only once frames are missed');
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       for (let now = 3000; now <= 12_000; now += 1000) c.report(now, { gpuMs: 15.4 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'play' });
       for (let now = 13_000; now <= 16_000; now += 1000) c.report(now, { gpuMs: 15.4 * (now % 2000 ? 1.002 : 0.998), fps: 52 }, { context: 'play' });
     },
@@ -472,7 +478,7 @@ cases.push(
       assert.equal(view.scale, 1.35);
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       let now = 3000;
       while (now <= 40_000) {
         c.report(now, { gpuMs: 15.35 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'play' });
@@ -490,7 +496,7 @@ cases.push(
       assert.deepEqual(moves(outs), [1.1, 1], `moves ${moves(outs)}`);
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       c.steady(3000, 11.4, { mayRaise: true }); // 68%: a trial
       // After the move the reading creeps up: each report within 2% of the
       // one before, each heading over 80%.
@@ -578,7 +584,7 @@ cases.push(
       assert.ok(!all.some((o) => o.now > 193_000 && o.now < 600_000), 'nothing in between');
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       let now = 3000;
       const at = (ms, may = true) => {
         c.report(now, { gpuMs: ms * (now % 2000 ? 1.003 : 0.997), fps: 60 }, { mayRaise: may });
@@ -604,7 +610,7 @@ cases.push(
       assert.equal(moves(outs).length, 0, `moves ${moves(outs)}`);
     },
     (c) => {
-      c.ready(-6000);
+      c.ready(-12_000);
       let now = 3000;
       const at = (ms, may, context) => {
         c.report(now, { gpuMs: ms * (now % 2000 ? 1.003 : 0.997), fps: 60 }, { mayRaise: may, context });
@@ -614,6 +620,63 @@ cases.push(
       while (now < 70_000) at(14.0, false, 'play');
       while (now < 90_000) at(7.0, false, 'play');
       while (now < 120_000) at(8.0, true, 'menu');
+    },
+  ),
+);
+
+// ── Browser findings, 2026-12-05 ────────────────────────────────────────────
+
+cases.push(
+  makeCase(
+    'trials: one that fails with play already started (60 fps held) goes back at the next good moment, not over the action',
+    ddView(),
+    (outs) => {
+      const all = outs.filter((o) => o.canvas !== null).map((o) => `${o.now}:${o.canvas}:${o.context}`);
+      assert.deepEqual(all, ['3000:1.1:menu', '21000:1:menu'], all.join(' '));
+    },
+    (c) => {
+      c.ready(-12_000);
+      c.steady(3000, 11.4, { mayRaise: true }); // 68%: a trial (play's cost unknown)
+      // Play starts: the trial's scale heads for 79%, over play's 75%; the
+      // frame rate holds. Judged failed, it waits.
+      for (let now = 4000; now <= 20_000; now += 1000) c.report(now, { gpuMs: 13.2 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'play' });
+      // The next good moment: back.
+      c.report(21_000, { gpuMs: 13.2, fps: 60 }, { mayRaise: true });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'trials: a failed one waiting for a good moment goes back at once when frames are missed',
+    ddView(),
+    (outs) => {
+      const all = outs.filter((o) => o.canvas !== null).map((o) => `${o.now}:${o.canvas}`);
+      assert.deepEqual(all, ['3000:1.1', '12000:1'], all.join(' '));
+    },
+    (c) => {
+      c.ready(-12_000);
+      c.steady(3000, 11.4, { mayRaise: true });
+      for (let now = 4000; now <= 11_000; now += 1000) c.report(now, { gpuMs: 13.2 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'play' });
+      c.report(12_000, { gpuMs: 13.6, fps: 54 }, { context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "a session resumed from a remembered TAA render scale (50%, under the mode's 67%) starts there, without the first seconds of missed frames, and still raises it by the figures",
+    { ...ddView(), taaScale: 0.67, tuneCeiling: 1, ceiling: 1, nativePixels: 3024 * 1964 },
+    (outs) => {
+      const taa = outs.filter((o) => o.taa !== null).map((o) => o.taa);
+      assert.ok(taa.length > 0 && taa[0] > 0.5 && taa.every((t) => t <= 0.67), `taa ${taa}`);
+      assert.equal(moves(outs).length, 0);
+    },
+    (c) => {
+      c.resumeTaa(0.5);
+      c.ready(0);
+      // At 50% the frame costs 9.5 ms (57%): room to give back.
+      for (let now = 3000; now <= 40_000; now += 1000) c.report(now, { gpuMs: 9.5 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { mayRaise: true });
     },
   ),
 );

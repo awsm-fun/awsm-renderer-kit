@@ -59,7 +59,9 @@
 //!   grows; a measured pair's share once there is one), keeps every context
 //!   it knows within its aim (below); only for a gain worth a canvas resize
 //!   (about [`RAISE_MIN_GAIN`]); only on a settled reading (within
-//!   [`SETTLE_SHARE`] of the report before); never in the first
+//!   [`SETTLE_SHARE`] of the report before) at least [`RAISE_SETTLE_MS`]
+//!   after a lever move or a context change, going by the reading or where
+//!   it is heading, whichever is higher; never in the first
 //!   [`RAISE_WARMUP_MS`] of a scene; only when the app says it is a good
 //!   moment (`may_raise`; and for [`RAISE_NOW_MS`] after Auto). Two settled
 //!   readings over the check line after a raise ([`RAISE_CHECK`]; over
@@ -87,10 +89,11 @@
 //!   context's under its aim): a slow power state usually steps up under the
 //!   added load. It is judged on the GPU time the smoothed reading is
 //!   heading for (the report before plus the change over the stats'
-//!   [`STATS_EMA`]), once two reports agree within [`TRIAL_AGREE`]: kept
-//!   within the trial line, else back at once (and at once on missed
-//!   frames, or with no verdict in [`TRIAL_WATCH_MS`]); a failed trial's
-//!   scale counts as failed, and trials pause for [`TRIAL_BACKOFF_MS`]. At
+//!   [`STATS_EMA`]), once two reports agree within [`TRIAL_AGREE`] (or with
+//!   no verdict in [`TRIAL_WATCH_MS`]): kept within the trial line, else back
+//!   at the next good moment with the frame rate held (no resize over the
+//!   action), at once on missed frames; a failed trial's scale counts as
+//!   failed, and trials pause for [`TRIAL_BACKOFF_MS`]. At
 //!   most [`TRIAL_MAX`] trials between calibrations, a second only after a
 //!   kept one or with a slow power state seen.
 //! - **Bounded moves.** Canvas moves that answer no missed frame (raises,
@@ -104,6 +107,10 @@
 //!   scale, from the mode's own down to [`TAA_MIN_SCALE`] (no compile, no
 //!   history reset); then the canvas below native. Raising goes back up in
 //!   the reverse order. Without TAA the canvas is the only lever.
+//! - **A remembered start**: an adapter keeps the levers it settled at for
+//!   each display and resumes them in the next session when they are lower
+//!   than the default ([`TunePolicy::resume_taa`] for TAA's render scale):
+//!   never higher, so raises are still earned by measurement.
 //! - The first move after start (and after Auto, a mode or a cost change)
 //!   goes straight to where the figures point; later ones move at most
 //!   [`TUNE_MAX_STEP`]. Nothing is judged for [`TUNE_WARMUP_MS`] after the
@@ -179,6 +186,11 @@ pub const TRIAL_MAX: u32 = 2;
 /// it has run this long (ms): the stats' smoothing still carries the other
 /// context's cost before.
 pub const CONTEXT_SETTLE_MS: f64 = 5000.0;
+/// After a lever move or a context change, a raise from the reading waits
+/// this long (ms): seven windows of the stats' smoothing leave 5% of the
+/// step, which the heading covers (a settled reading 4 s after a move was
+/// still a few percent short in Dreidel Derby, 2026-12-05).
+pub const RAISE_SETTLE_MS: f64 = 7000.0;
 /// A raise worked out in play waits this long (ms) for a good moment.
 pub const PENDING_TTL_MS: f64 = 60_000.0;
 /// A menu with no play reported this long (ms) after the first report is
@@ -202,8 +214,12 @@ pub const TUNE_WARMUP_MS: f64 = 2500.0;
 /// put it in, and once frames finish early the OS steps it down and the same
 /// frame reads ~1.35–1.4× dearer (Dreidel Derby's title on an M1 Max,
 /// 2026-12-04: 7.9 ms at 100% five seconds in, 9.5–10.7 settled; raised on
-/// the early reading, 145% ended at 14–15 ms).
-pub const RAISE_WARMUP_MS: f64 = 8000.0;
+/// the early reading, 145% ended at 14–15 ms). And a load that starts slow
+/// often resolves on its own: on the M1 Max (2026-12-05) an unchanged frame
+/// at ~66% of the budget stepped up by itself ~11 s in, reading 8.3 ms by
+/// 15 s; deciding at 8 s spent a step (simulated: 3 moves and 140 s to 135%
+/// at 8 s, 1–2 moves and 17–52 s at 14 s).
+pub const RAISE_WARMUP_MS: f64 = 14_000.0;
 /// After Auto, raising needs no good moment for this long (ms).
 pub const RAISE_NOW_MS: f64 = 15_000.0;
 /// A scale that went over budget caps raises for this long (ms) the first
@@ -454,6 +470,8 @@ struct Trial {
     at: f64,
     /// Where the previous report's GPU time was heading.
     heading: Option<f64>,
+    /// Judged and failed, the frame rate held: back at the next good moment.
+    failed: bool,
 }
 
 /// A canvas raise worked out in play, for the next good moment.
@@ -507,6 +525,8 @@ pub struct TunePolicy {
     play_seen: bool,
     /// The context of the report before, and since when.
     context_since: Option<(TuneContext, f64)>,
+    /// The last lever move or context change (for [`RAISE_SETTLE_MS`]).
+    changed_at: Option<f64>,
     /// Nothing is judged until [`TUNE_GAP_MS`] after this.
     tuned_at: f64,
     /// Reports over budget in a row.
@@ -634,6 +654,14 @@ impl TunePolicy {
             .map(|r| r.clamp(PLAY_RATIO_MIN, PLAY_RATIO_MAX));
     }
 
+    /// Starts from a TAA render scale an earlier session settled at (0.1.9):
+    /// an adapter remembers it per display and resumes it when it is lower
+    /// than the mode's own (never higher: a raise is earned by measurement).
+    /// The normal raise path takes it back up when the figures allow.
+    pub fn resume_taa(&mut self, scale: Option<f64>) {
+        self.taa_scale = scale.filter(|s| s.is_finite());
+    }
+
     /// Judge afresh from `now` on (the page became visible again, a mode's
     /// pipelines are compiled).
     pub fn restart(&mut self, now: f64) {
@@ -758,8 +786,13 @@ impl TunePolicy {
         if context == TuneContext::Play {
             self.play_seen = true;
         }
-        if self.context_since.is_none_or(|(was, _)| was != context) {
-            self.context_since = Some((context, now));
+        match self.context_since {
+            Some((was, _)) if was == context => {}
+            Some(_) => {
+                self.context_since = Some((context, now));
+                self.changed_at = Some(now);
+            }
+            None => self.context_since = Some((context, now)),
         }
         let (gpu, fps) = (summary.gpu_ms, summary.fps);
         let previous = self.last_gpu;
@@ -820,6 +853,13 @@ impl TunePolicy {
             (Some(gpu), Some(previous)) => Some(previous + (gpu - previous) / STATS_EMA),
             _ => None,
         };
+        // What a raise goes by: a settled reading at least RAISE_SETTLE_MS
+        // after a change, or where it is heading if that is higher (a few
+        // seconds after a move the 2% test passes a reading still a few
+        // percent short of where the smoothing goes).
+        let figure = gpu
+            .filter(|_| settled && self.changed_at.is_none_or(|at| now - at >= RAISE_SETTLE_MS))
+            .map(|gpu| heading.map_or(gpu, |heading| gpu.max(heading)));
         let slow = self.observe(reading, sample, now);
         let missed = !self.rate_capped && fps.is_some_and(|fps| fps < target * FPS_MISS_SHARE);
         let holding = !self.rate_capped && fps.is_some_and(|fps| fps >= target * FPS_MISS_SHARE);
@@ -844,11 +884,12 @@ impl TunePolicy {
             }
         }
         // A trial is judged on the GPU time it is heading for: two reports
-        // agreeing, kept within its line; back at once on missed frames.
+        // agreeing, kept within its line. A failed one goes back at the next
+        // good moment (no resize over the action), at once on missed frames.
         if let Some(check) = self.check {
             if let Some(trial) = check.trial {
                 let line = budget * self.trial_line(context, now, taa);
-                let verdict = if missed || now - trial.at > TRIAL_WATCH_MS {
+                let verdict = if trial.failed || missed || now - trial.at > TRIAL_WATCH_MS {
                     Some(false)
                 } else {
                     match (heading, trial.heading) {
@@ -861,16 +902,27 @@ impl TunePolicy {
                 match verdict {
                     Some(true) => self.check = None,
                     Some(false) => {
-                        self.check = None;
-                        self.over_count = 0;
-                        self.trial_failed(trial.to, now);
-                        if let Some(from) = check.canvas {
-                            if (view.scale - from).abs() >= 0.01 {
-                                self.counted_canvas(from, now, &mut out);
-                            }
+                        if !trial.failed {
+                            self.trial_failed(trial.to, now);
                         }
-                        self.moved_at = None;
-                        return out;
+                        if missed || raise_ok {
+                            self.check = None;
+                            self.over_count = 0;
+                            if let Some(from) = check.canvas {
+                                if (view.scale - from).abs() >= 0.01 {
+                                    self.counted_canvas(from, now, &mut out);
+                                }
+                            }
+                            self.moved_at = None;
+                            return out;
+                        }
+                        self.check = Some(Check {
+                            trial: Some(Trial {
+                                failed: true,
+                                ..trial
+                            }),
+                            ..check
+                        });
                     }
                     None => {
                         self.check = Some(Check {
@@ -970,9 +1022,11 @@ impl TunePolicy {
             self.pending = None;
             let before = (view.scale, taa);
             if let Some((check, trial)) = trial {
-                // A trial that reads heavy before its verdict: back where it
-                // came from.
-                self.trial_failed(trial.to, now);
+                // A trial that reads heavy before its verdict (or failed and
+                // waiting for a good moment): back where it came from.
+                if !trial.failed {
+                    self.trial_failed(trial.to, now);
+                }
                 if let Some(from) = check
                     .canvas
                     .filter(|from| (view.scale - from).abs() >= 0.01)
@@ -1010,7 +1064,7 @@ impl TunePolicy {
                 {
                     self.raise_until = None;
                     self.counted_canvas(to, now, &mut out);
-                } else if let (Some(gpu), true) = (gpu, settled) {
+                } else if let Some(gpu) = figure {
                     self.raise_until = None;
                     let moment = Moment {
                         holding,
@@ -1027,7 +1081,7 @@ impl TunePolicy {
                         trial: None,
                     });
                 }
-            } else if let (Some(gpu), true, true) = (gpu, settled, holding) {
+            } else if let (Some(gpu), true) = (figure, holding) {
                 self.pending = self.plan(gpu, budget, now, view, taa, context, holding);
             }
         }
@@ -1054,6 +1108,7 @@ impl TunePolicy {
 
     fn move_canvas(&mut self, scale: f64, now: f64, out: &mut TuneOutcome) {
         out.canvas = Some(scale);
+        self.changed_at = Some(now);
         self.calibrated = true;
         self.pending = None;
         self.gpu_probe = None;
@@ -1068,6 +1123,7 @@ impl TunePolicy {
     }
 
     fn move_taa(&mut self, scale: f64, now: f64, out: &mut TuneOutcome) {
+        self.changed_at = Some(now);
         self.taa_scale = Some(scale);
         out.taa = Some(scale);
         self.calibrated = true;
@@ -1419,6 +1475,7 @@ impl TunePolicy {
                     to,
                     at: now,
                     heading: None,
+                    failed: false,
                 }),
             });
         }
@@ -1713,6 +1770,9 @@ mod tests {
         Resized {
             now: f64,
         },
+        ResumeTaa {
+            scale: Option<f64>,
+        },
         #[serde(rename_all = "camelCase")]
         SeedPlayRatio {
             ratio: Option<f64>,
@@ -1790,6 +1850,7 @@ mod tests {
                     Step::Ready { now } => tuner.ready(*now),
                     Step::Resized { now } => tuner.resized(*now),
                     Step::SeedPlayRatio { ratio } => tuner.seed_play_ratio(*ratio),
+                    Step::ResumeTaa { scale } => tuner.resume_taa(*scale),
                     Step::PlayRatio { expect } => {
                         let got = tuner.play_ratio().map(|r| (r * 1e6).round() / 1e6);
                         assert!(same(got, *expect), "{at}: play ratio {got:?}");
@@ -1981,8 +2042,8 @@ mod tests {
         tuner.ready(0.0);
         let view = desktop_1x();
         assert_eq!(steady(&mut tuner, 3000.0, 7.9, &view, true).canvas, None);
-        assert_eq!(steady(&mut tuner, 6000.0, 9.5, &view, true).canvas, None);
-        assert!(steady(&mut tuner, 9000.0, 9.6, &view, true)
+        assert_eq!(steady(&mut tuner, 9000.0, 9.5, &view, true).canvas, None);
+        assert!(steady(&mut tuner, 15_000.0, 9.6, &view, true)
             .canvas
             .is_some());
     }

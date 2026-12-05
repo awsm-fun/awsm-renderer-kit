@@ -35,7 +35,8 @@
 //           ratio to a menu (kept across sessions by the Tuner). Only for a
 //           gain worth a canvas resize (~10%), on a settled reading, at a good
 //           moment (`mayRaise`; the Settings open; 15 s after Auto), never in
-//           the first 8 s of a scene, not back to a failed scale (3 minutes,
+//           the first 14 s of a scene (a slow power state often resolves on
+//           its own by then), nor within 7 s of a move or a context change, not back to a failed scale (3 minutes,
 //           doubling each time the lever fails again). Two settled readings
 //           over 82% after a raise put it back where it came from. A raise a
 //           settled reading in play allows waits for the next good moment (a
@@ -100,6 +101,7 @@ export const TRIAL_WATCH_MS = 20_000;
 export const TRIAL_BACKOFF_MS = 60_000;
 export const TRIAL_MAX = 2;
 export const CONTEXT_SETTLE_MS = 5000;
+export const RAISE_SETTLE_MS = 7000;
 export const PENDING_TTL_MS = 60_000;
 export const MENU_ALONE_MS = 120_000;
 export const MOVE_BUDGET = 4;
@@ -109,7 +111,7 @@ export const PLAY_RATIO_MAX = 4;
 export const TUNE_MAX_STEP = 0.15;
 export const TUNE_GAP_MS = 3000;
 export const TUNE_WARMUP_MS = 2500;
-export const RAISE_WARMUP_MS = 8000;
+export const RAISE_WARMUP_MS = 14_000;
 export const RAISE_NOW_MS = 15_000;
 export const FAILED_TTL_MS = 180_000;
 export const FAILED_TTL_MAX_MS = 1_440_000;
@@ -201,6 +203,7 @@ export class TunePolicy {
   #firstAt = null; // the first judged report (MENU_ALONE_MS)
   #playSeen = false; // a report in play has come
   #contextSince = null; // { context, at }: the context of the report before, and since when
+  #changedAt = null; // the last lever move or context change (RAISE_SETTLE_MS)
   #tunedAt = 0;
   #overCount = 0;
   #taaScale = null; // the render scale asked of the worker; null: the mode's
@@ -253,6 +256,13 @@ export class TunePolicy {
   // Play's cost relative to a menu's from an earlier session (null: none).
   seedPlayRatio(ratio) {
     this.#seededRatio = Number.isFinite(ratio) ? Math.min(Math.max(ratio, PLAY_RATIO_MIN), PLAY_RATIO_MAX) : null;
+  }
+
+  // Starts from a TAA render scale an earlier session settled at: the Tuner
+  // remembers it per display and resumes it when lower than the mode's own
+  // (never higher). The normal raise path takes it back up.
+  resumeTaa(scale) {
+    this.#taaScale = Number.isFinite(scale) ? scale : null;
   }
 
   restart(now) {
@@ -333,7 +343,12 @@ export class TunePolicy {
     const ctx = context ?? contextOf(mayRaise);
     this.#firstAt ??= now;
     if (ctx === 'play') this.#playSeen = true;
-    if (this.#contextSince === null || this.#contextSince.context !== ctx) this.#contextSince = { context: ctx, at: now };
+    if (this.#contextSince === null) {
+      this.#contextSince = { context: ctx, at: now };
+    } else if (this.#contextSince.context !== ctx) {
+      this.#contextSince = { context: ctx, at: now };
+      this.#changedAt = now;
+    }
     const gpu = has(summary.gpuMs) ? summary.gpuMs : null;
     const fps = has(summary.fps) ? summary.fps : null;
     const previous = this.#lastGpu;
@@ -372,6 +387,12 @@ export class TunePolicy {
     // Where the smoothed GPU time is heading (the report before plus the
     // change over the stats' smoothing).
     const heading = gpu !== null && previous !== null ? previous + (gpu - previous) / STATS_EMA : null;
+    // What a raise goes by: a settled reading at least RAISE_SETTLE_MS after a
+    // change, or where it is heading if that is higher (a few seconds after a
+    // move the 2% test passes a reading still a few percent short of where the
+    // smoothing goes).
+    const calm = this.#changedAt === null || now - this.#changedAt >= RAISE_SETTLE_MS;
+    const figure = settled && calm ? (heading === null ? gpu : Math.max(gpu, heading)) : null;
     const slow = this.#observe(reading, sample, now);
     const missed = !this.#rateCapped && fps !== null && fps < target * FPS_MISS_SHARE;
     const holding = !this.#rateCapped && fps !== null && fps >= target * FPS_MISS_SHARE;
@@ -392,25 +413,29 @@ export class TunePolicy {
       }
     }
     // A trial is judged on the GPU time it is heading for: two reports
-    // agreeing, kept within its line; back at once on missed frames.
+    // agreeing, kept within its line. A failed one goes back at the next good
+    // moment (no resize over the action), at once on missed frames.
     const check = this.#check;
     if (check?.trial) {
       const trial = check.trial;
       const line = budget * this.#trialLine(ctx, now, taa);
       let verdict = null;
-      if (missed || now - trial.at > TRIAL_WATCH_MS) verdict = false;
+      if (trial.failed || missed || now - trial.at > TRIAL_WATCH_MS) verdict = false;
       else if (heading !== null && trial.heading !== null && Math.abs(heading - trial.heading) <= TRIAL_AGREE * Math.max(heading, trial.heading)) {
         verdict = (heading + trial.heading) / 2 <= line;
       }
       if (verdict === true) {
         this.#check = null;
       } else if (verdict === false) {
-        this.#check = null;
-        this.#overCount = 0;
-        this.#trialFailed(trial.to, now);
-        if (check.canvas !== null && Math.abs(view.scale - check.canvas) >= 0.01) this.#countedCanvas(check.canvas, now, out);
-        this.#movedAt = null;
-        return out;
+        if (!trial.failed) this.#trialFailed(trial.to, now);
+        if (missed || raiseOk) {
+          this.#check = null;
+          this.#overCount = 0;
+          if (check.canvas !== null && Math.abs(view.scale - check.canvas) >= 0.01) this.#countedCanvas(check.canvas, now, out);
+          this.#movedAt = null;
+          return out;
+        }
+        this.#check = { ...check, trial: { ...trial, failed: true } };
       } else {
         this.#check = { ...check, trial: { ...trial, heading } };
       }
@@ -481,8 +506,9 @@ export class TunePolicy {
       this.#pending = null;
       const before = { canvas: view.scale, taa };
       if (pendingCheck?.trial) {
-        // A trial that reads heavy before its verdict: back where it came from.
-        this.#trialFailed(pendingCheck.trial.to, now);
+        // A trial that reads heavy before its verdict (or failed and waiting
+        // for a good moment): back where it came from.
+        if (!pendingCheck.trial.failed) this.#trialFailed(pendingCheck.trial.to, now);
         if (pendingCheck.canvas !== null && Math.abs(view.scale - pendingCheck.canvas) >= 0.01) {
           this.#countedCanvas(pendingCheck.canvas, now, out);
         }
@@ -505,9 +531,9 @@ export class TunePolicy {
         if (to !== null) {
           this.#raiseUntil = null;
           this.#countedCanvas(to, now, out);
-        } else if (gpu !== null && settled) {
+        } else if (figure !== null) {
           this.#raiseUntil = null;
-          this.#raise(gpu, budget, { holding, slow, heading }, now, view, taa, ctx, out);
+          this.#raise(figure, budget, { holding, slow, heading }, now, view, taa, ctx, out);
         }
         if ((out.canvas !== null || out.taa !== null) && this.#check === null) {
           this.#check = {
@@ -517,8 +543,8 @@ export class TunePolicy {
             trial: null,
           };
         }
-      } else if (gpu !== null && settled && holding) {
-        this.#pending = this.#plan(gpu, budget, now, view, taa, ctx, holding);
+      } else if (figure !== null && holding) {
+        this.#pending = this.#plan(figure, budget, now, view, taa, ctx, holding);
       }
     }
     if (out.canvas !== null) this.#movedAt = sample;
@@ -534,6 +560,7 @@ export class TunePolicy {
 
   #moveCanvas(scale, now, out) {
     out.canvas = scale;
+    this.#changedAt = now;
     this.#calibrated = true;
     this.#pending = null;
     this.#gpuProbe = null;
@@ -547,6 +574,7 @@ export class TunePolicy {
   }
 
   #moveTaa(scale, now, out) {
+    this.#changedAt = now;
     this.#taaScale = scale;
     out.taa = scale;
     this.#calibrated = true;
@@ -740,7 +768,7 @@ export class TunePolicy {
     if (to <= fit + 1e-9) {
       this.#trials += 1;
       this.#countedCanvas(to, now, out);
-      this.#check = { strikes: 0, canvas: scale, taa: null, trial: { to, at: now, heading: null } };
+      this.#check = { strikes: 0, canvas: scale, taa: null, trial: { to, at: now, heading: null, failed: false } };
     }
   }
 
@@ -905,8 +933,12 @@ const pct = (scale) => Math.round(scale * 100);
 const COMPILE_WAIT_MS = 30_000;
 
 // Play's cost relative to a menu's, kept across sessions (the app's storage
-// prefix + `tune_play`, + `:<scene>` with a scene key), is believed this long.
+// prefix + `tune_play`, + `:<scene>` with a scene key), is believed this long;
+// so is the last settled start (`tune_start[:<scene>]:<display>`).
 export const PLAY_RATIO_TTL_MS = 30 * 24 * 3600 * 1000;
+// The levers count as settled after this long (ms) without a move, the frame
+// rate held: remembered as the display's start.
+export const START_SAVE_MS = 30_000;
 
 // The input that makes a moment busy (with no `mayRaise` from the app), and
 // what is held down until it is let go.
@@ -945,6 +977,16 @@ function markBannerShown(kind) {
   try {
     storage('sessionStorage')?.setItem(bannerKey(kind), '1');
   } catch {}
+}
+
+// A stored start ("<canvas>,<taa or empty>,<budget ms>,<epoch ms>"), if
+// recent: { canvas, taa, budget }; else null.
+export function parseStart(value, nowEpoch) {
+  const parts = String(value ?? '').split(',');
+  if (parts.length !== 4) return null;
+  const [canvas, taa, budget, at] = [Number(parts[0]), parts[1] === '' ? null : Number(parts[1]), Number(parts[2]), Number(parts[3])];
+  const ok = [canvas, budget, at].every(Number.isFinite) && (taa === null || Number.isFinite(taa)) && nowEpoch - at <= PLAY_RATIO_TTL_MS;
+  return ok ? { canvas, taa, budget } : null;
 }
 
 // A stored play ratio ("1.300,<epoch ms>"), if recent; else null.
@@ -991,6 +1033,9 @@ export class Tuner {
   #bannerShown = new Set(); // kinds shown on this page (without sessionStorage, still once)
   #scene;
   #storedRatio = null;
+  #resumed = false; // the display's remembered start, applied (once)
+  #lastChange = null; // the last lever move (or the first report)
+  #savedStart = null;
 
   constructor({
     settings,
@@ -1054,10 +1099,15 @@ export class Tuner {
     const idle = this.#idle();
     const open = this.#settings.isOpen();
     const may = (named ? Boolean(mayRaise) : idle) || open;
-    const ctx = context ?? (named ? contextOf(may) : 'play');
+    // The Settings open make a good moment, not a menu: the frames behind are
+    // still the app's.
+    const ctx = context ?? (named ? contextOf(Boolean(mayRaise)) : 'play');
+    if (!this.#resumed) this.#resume(summary);
     const out = this.#policy.report(this.#now(), summary, this.#settings.tuneView(), may, ctx);
     this.#apply(out, may && (idle || open));
+    if (out.canvas !== null || out.taa !== null) this.#lastChange = this.#now();
     this.#persist();
+    this.#remember(summary);
   }
 
   // The app changed what a frame costs (switched to lighter graphics,
@@ -1065,6 +1115,8 @@ export class Tuner {
   // the mode's own scale.
   costChanged() {
     this.#bannerQueued = null;
+    this.#resumed = true;
+    this.#lastChange = this.#now();
     this.#restartFromDefault(this.#policy.costChanged(this.#now()));
     this.#seed();
     this.#log('cost changed: tuning afresh');
@@ -1104,6 +1156,9 @@ export class Tuner {
   // The Auto button (Settings.useAuto() has gone back to the default).
   recalibrate() {
     this.#bannerQueued = null;
+    this.#forgetStarts();
+    this.#resumed = true;
+    this.#lastChange = this.#now();
     this.#restartFromDefault(this.#policy.recalibrate(this.#now()));
     this.#log('Auto: tuning from scratch');
   }
@@ -1142,6 +1197,62 @@ export class Tuner {
   #idle() {
     if (gamepadActive()) this.#lastInput = this.#now();
     return this.#held.size === 0 && this.#now() - this.#lastInput >= INPUT_IDLE_MS;
+  }
+
+  #startKey() {
+    const prefix = this.#settings.prefix?.() ?? '';
+    return `${prefix}tune_start${this.#scene ? `:${this.#scene}` : ''}:${this.#settings.displayKey?.() ?? ''}`;
+  }
+
+  // The display's last settled start, if it is lower than the default (never
+  // higher: a raise is earned by measurement), at the first report (when the
+  // refresh is known): a machine that needed the lowering does not replay
+  // the missed frames each visit. The figures still raise it later.
+  #resume(summary) {
+    this.#resumed = true;
+    this.#lastChange = this.#now();
+    const view = this.#settings.tuneView();
+    if (view.user) return;
+    let stored = null;
+    try {
+      stored = parseStart(storage('localStorage')?.getItem(this.#startKey()), Date.now());
+    } catch {}
+    if (stored === null || Math.abs(stored.budget - frameBudget(summary.refreshMs)) > 0.3) return;
+    if (stored.taa !== null && view.taaScale !== null && stored.taa < view.taaScale - 1e-3) {
+      this.#policy.resumeTaa(stored.taa);
+      this.#post({ type: 'taa-scale', scale: stored.taa });
+      this.#log(`resumed: TAA render scale ${pct(stored.taa)}% (this display's last)`);
+    }
+    if (stored.canvas < view.scale - 1e-3) {
+      const applied = this.#settings.setAutoScale(stored.canvas);
+      if (applied !== null) this.#log(`resumed: resolution ${pct(applied)}% (this display's last)`);
+    }
+  }
+
+  // Settled (no move for START_SAVE_MS, the frame rate held, the scale the
+  // tuner's): remembered for this display.
+  #remember(summary) {
+    const view = this.#settings.tuneView();
+    if (view.user || this.#lastChange === null || this.#now() - this.#lastChange < START_SAVE_MS) return;
+    const budget = frameBudget(summary.refreshMs);
+    if (!(summary.fps >= (1000 / budget) * FPS_MISS_SHARE)) return;
+    const taa = this.#policy.taaScale();
+    const value = `${view.scale.toFixed(2)},${taa === null ? '' : taa.toFixed(2)},${budget.toFixed(2)}`;
+    if (value === this.#savedStart) return;
+    this.#savedStart = value;
+    try {
+      storage('localStorage')?.setItem(this.#startKey(), `${value},${Date.now()}`);
+    } catch {}
+  }
+
+  // Auto: every remembered start goes.
+  #forgetStarts() {
+    this.#savedStart = null;
+    try {
+      const local = storage('localStorage');
+      const prefix = `${this.#settings.prefix?.() ?? ''}tune_start`;
+      for (const key of Object.keys(local ?? {})) if (key.startsWith(prefix)) local.removeItem(key);
+    } catch {}
   }
 
   #ratioKey() {

@@ -23,6 +23,7 @@ test('sequences match the fixture', () => {
       else if (step.do === 'resized') policy.resized(step.now);
       else if (step.do === 'userChose') policy.userChose(step.now);
       else if (step.do === 'seedPlayRatio') policy.seedPlayRatio(step.ratio);
+      else if (step.do === 'resumeTaa') policy.resumeTaa(step.scale);
       else if (step.do === 'playRatio') {
         const got = policy.playRatio();
         if (step.expect === null) assert.equal(got, null, `${at} play ratio`);
@@ -69,7 +70,7 @@ test('the budget', () => {
 // over 62% of the 16.68 ms budget, and the prototype never raised.
 test('10.66 ms at 100% with a 16.68 ms budget raises', () => {
   const policy = new TunePolicy();
-  policy.ready(-8000); // past the raise warm-up
+  policy.ready(-14_000); // past the raise warm-up
   const view = { scale: 1, minScale: 0.5, step: 0.05, tuneCeiling: 2, ceiling: 2, user: false, taaScale: 1, nativePixels: 1500 * 820 };
   // Two steady reports: only a settled reading raises.
   policy.report(2500, { gpuMs: 10.7, fps: 60, refreshMs: 16.68 }, view, true);
@@ -221,11 +222,11 @@ test('the Settings open is a good moment to raise', () => {
     setNow(t);
     tuner.report({ summary: { gpuMs: 6 + t / 1e6, fps: 60, refreshMs: 16.67 } }, false);
   };
-  report(9_000);
-  report(10_000);
+  report(15_000);
+  report(16_000);
   assert.equal(settings.scale, 0.6, 'mid-round: held');
   settings.open = true;
-  report(11_000);
+  report(17_000);
   assert.ok(settings.scale > 0.6, `raised to ${settings.scale}`);
 });
 
@@ -271,12 +272,12 @@ test('no mayRaise: raises only after INPUT_IDLE_MS without input', () => {
       setNow(t);
       tuner.report({ summary: { gpuMs: 6 + t / 1e6, fps: 60, refreshMs: 16.67 } });
     };
-    report(9_000);
-    for (const fn of listeners) fn(); // a key, at 9 s
-    report(10_000);
-    report(11_000);
+    report(15_000);
+    for (const fn of listeners) fn(); // input, at 15 s
+    report(16_000);
+    report(17_000);
     assert.equal(settings.scale, 0.6, 'input 1–2 s ago: held');
-    report(12_500);
+    report(18_500);
     assert.ok(settings.scale > 0.6, `idle 3.5 s: raised to ${settings.scale}`);
   } finally {
     delete globalThis.addEventListener;
@@ -437,6 +438,75 @@ test("play's cost relative to a menu's is kept across sessions under the app's p
     const next = new TunePolicy();
     next.seedPlayRatio(ratio);
     assert.equal(next.playRatio(), null, 'seeded, not learned');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+// ── Browser findings, 2026-12-05: the display's remembered start ─────────────
+
+function startRig({ taaScale = 0.67, scale = 1, stored = new Map() } = {}) {
+  globalThis.localStorage = {
+    getItem: (k) => stored.get(k) ?? null,
+    setItem: (k, v) => stored.set(k, v),
+    removeItem: (k) => stored.delete(k),
+  };
+  for (const k of stored.keys()) Object.defineProperty(globalThis.localStorage, k, { value: stored.get(k), enumerable: true, configurable: true });
+  const state = { scale, taaScale, posted: [] };
+  const settings = {
+    attachTuner() {},
+    isOpen: () => false,
+    prefix: () => 'dd_',
+    displayKey: () => '1512x982@2',
+    tuneView: () => ({ scale: state.scale, minScale: 0.5, step: 0.05, tuneCeiling: 1, ceiling: 1, user: false, taaScale: state.taaScale, nativePixels: 3024 * 1964 }),
+    setAutoScale: (s) => (s === state.scale ? null : (state.scale = s)),
+    clearAutoScale: () => {},
+  };
+  let now = 0;
+  const tuner = new Tuner({ settings, post: (m) => state.posted.push(m), log: () => {}, now: () => now });
+  tuner.ready();
+  const report = (t, summary, mayRaise = false) => {
+    now = t;
+    tuner.report({ summary: { refreshMs: 16.68, ...summary } }, mayRaise);
+  };
+  return { tuner, state, stored, report };
+}
+
+test("a display's last settled start is remembered, and the next session starts from it when lower (no replay of the missed frames)", () => {
+  try {
+    // Session 1: TAA Quality reads 17 ms at 54 fps; the tuner lowers TAA, then holds.
+    const one = startRig();
+    for (let t = 1000; t <= 60_000; t += 1000) {
+      const low = one.state.posted.length > 0;
+      one.report(t, { gpuMs: (low ? 11.8 : 17.0) * (t % 2000 ? 1.002 : 0.998), fps: low ? 60 : 54 });
+    }
+    const key = 'dd_tune_start:1512x982@2';
+    assert.ok(one.stored.get(key), 'remembered');
+    const [canvas, taa, budget] = one.stored.get(key).split(',');
+    assert.equal(canvas, '1.00');
+    assert.ok(Number(taa) < 0.67, `taa ${taa}`);
+    assert.equal(budget, '16.67');
+    // Session 2, the same display: starts at that TAA scale, posted at the first report.
+    const two = startRig({ stored: new Map(one.stored) });
+    two.report(1000, { gpuMs: 12, fps: 60 });
+    assert.deepEqual(two.state.posted, [{ type: 'taa-scale', scale: Number(taa) }]);
+    // Another refresh budget (a 144 Hz display): not resumed.
+    const three = startRig({ stored: new Map(one.stored) });
+    three.report(1000, { gpuMs: 12, fps: 72, refreshMs: 6.94 });
+    assert.deepEqual(three.state.posted, []);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test('a remembered start never starts higher than the default, and Auto forgets it', () => {
+  try {
+    const stored = new Map([['dd_tune_start:1512x982@2', `1.40,,16.68,${Date.now()}`]]);
+    const rig = startRig({ taaScale: null, scale: 1, stored });
+    rig.report(1000, { gpuMs: 8, fps: 60 });
+    assert.equal(rig.state.scale, 1, 'not above the default from memory');
+    rig.tuner.recalibrate();
+    assert.equal(rig.stored.size, 0, 'Auto forgets');
   } finally {
     delete globalThis.localStorage;
   }

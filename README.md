@@ -70,11 +70,11 @@ Core:
 | `DeviceClass { coarse, software }` | |
 | `SettingsConfig { modes, defaults, resolution }` | `Default` = all seven modes, the defaults above, the shared policy; `offers`, `parse`, `default_for(device, dpr)`, `initial_aa(device, dpr, stored, url) -> (AaMode, AaSource)` |
 | `ResolutionPolicy` | `min_scale` 0.5, `max_scale` 1.0 (the default's ceiling), `step` 0.05, `pixel_budget` 2.8 MP, `min_effective_dpr` 1, `coarse_start` 0.6, `software_start` `Some(0.5)`, `max_texture` 8192, `max_effective_dpr` 2.0, `max_pixels` 16 MP ([above native](#above-native)); `cap`, `ceiling(native_w, native_h, dpr, max_texture, device)`, `scale_limit`, `floor_to_step`, `auto_scale`, `default_scale(css_w, css_h, dpr, device)`, `backing_size(native_w, native_h, scale, max_texture)`, `parse_stored` / `format_stored` (`"0.80"`), `percent`, `from_percent` |
-| `ResolutionState` | the page's state: `new`, `resized`, `gpu_info`, `set_percent`, `use_auto`, `backing`, `scale`, `percent`, `is_user`, `auto_scale`, `dpr`, `cap`, `ceiling` (the slider's top), `tune_ceiling` (an auto-tuner's); for an auto-tuner `set_auto_scale`, `clear_auto_scale`, `scale_for`, `is_auto_tuned` ([below](#an-auto-tuner)) |
+| `ResolutionState` | the page's state: `new`, `resized`, `gpu_info`, `set_percent`, `use_auto`, `backing`, `native_size` (0.1.9), `scale`, `percent`, `is_user`, `auto_scale`, `dpr`, `cap`, `ceiling` (the slider's top), `tune_ceiling` (an auto-tuner's); for an auto-tuner `set_auto_scale`, `clear_auto_scale`, `scale_for`, `is_auto_tuned` ([below](#an-auto-tuner)) |
 | `migrate_legacy_aa(msaa, smaa)` | the Rust v1 projects' pre-0.42 `awsm_msaa` / `awsm_smaa` keys, as they migrated them |
 | `show_quality_notice(device, stored_scale, stored_aa)` | |
 | `retune_target(mode) -> RetuneLever { CanvasScale, TaaRenderScale }` | which lever an auto-tuner moves |
-| `TunePolicy` | the auto-tuner's policy, pure and clock-free: `ready`, `report(now, &TuneSummary, &TuneView, may_raise) -> TuneOutcome { canvas, taa, advice, struggling }`, `report_in(now, &TuneSummary, &TuneView, may_raise, TuneContext)` (0.1.9), `resized`, `user_chose`, `mode_changed`, `cost_changed`, `recalibrate`, `restart`; `frame_interval` (refreshes per frame for a pacer), `frame_budget` ([below](#an-auto-tuner)) |
+| `TunePolicy` | the auto-tuner's policy, pure and clock-free: `ready`, `report(now, &TuneSummary, &TuneView, may_raise) -> TuneOutcome { canvas, taa, advice, struggling }`, `report_in(now, &TuneSummary, &TuneView, may_raise, TuneContext)`, `play_ratio`, `seed_play_ratio`, `resume_taa` (0.1.9), `resized`, `user_chose`, `mode_changed`, `cost_changed`, `recalibrate`, `restart`; `frame_interval` (refreshes per frame for a pacer), `frame_budget` ([below](#an-auto-tuner)) |
 | `TuneContext` | `Menu`, `Play` (default): what a report's frames show (0.1.9); `from_may_raise(bool)` (a good moment is a menu, the rest play: 0.1.8's meaning) |
 | `TuneBannerUi` | the auto-tuner's default banner's words (`struggling_text`, `slow_text` with `{scale}` / `{suggested}`, `settings_label`, `auto_label`, `dismiss_label`), `text(Option<&Advice>)`; `TUNE_BANNER_CSS`, its default look (0.1.9) |
 | `AaModeInfo { id, label, description, taa_scale }` | a menu entry; `taa_scale` (`taaScale`) is the mode's own TAA render scale |
@@ -164,6 +164,7 @@ settings.start({ onResize({ width, height }), onAntiAlias(id), openButton, extra
 settings.handleMessage(msg);   // → true for the kit's settings messages
 settings.ready(); settings.open(); settings.close();
 settings.isUserScale(); settings.dpr(); settings.ceiling(); settings.isOpen(); settings.useAuto();
+settings.prefix(); settings.displayKey();   // 0.1.9: what the auto-tuner keeps is keyed by them
 settings.setAutoScale(scale); settings.clearAutoScale(); settings.tuneView();
 
 import { Tuner } from './kit/tune.js';
@@ -232,7 +233,7 @@ serde-wasm-bindgen).
 The app's `init` carries the canvas and its own fields; it adds `width`,
 `height` and `aa` (the mode id) — `InitSettings`.
 
-Storage (all under the app's prefix): `res_scale` (`"0.80"`, `"1.40"`), `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the id),
+Storage (all under the app's prefix): `res_scale` (`"0.80"`, `"1.40"`), `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the id), the auto-tuner's `tune_play[:<scene>]` and `tune_start[:<scene>]:<display>` (0.1.9),
 `stats` (`"1"`/`"0"`), `stats_open_<group>`. 0.1.6's `ss` / `ss_amount` are
 migrated once (an `ss` becomes `res_scale`) and removed. URL: `?reset` clears
 exactly those (plus registered keys); `?aa=<id>` overrides the mode for the session,
@@ -527,9 +528,15 @@ a relative figure, comparable only within one power state of the GPU
   context, within 30 s; else 40%, at most 60%), fits every context's aim;
   only for a gain worth a resize (10%, or two steps if less); only on a
   settled reading (within 2% of the report before: the GPU figure is
-  smoothed, EMA 0.35 a window, so after a resize it lags); never in the
-  first 8 s after `ready` (the GPU starts in the fast state the load put it
-  in, then steps down); only at a good moment (`mayRaise` / `may_raise`;
+  smoothed, EMA 0.35 a window, so after a resize it lags) at least 7 s after
+  a lever move or a context change, going by the reading or where it is
+  heading, whichever is higher (in Dreidel Derby a reading 4 s after a move
+  passed the 2% test still a few percent short, and the title ended at
+  84–85% against its 82% aim; simulated with ±0.6% noise, raises kept over
+  84.5%: 6 → 0); never in the first 14 s after `ready` (the GPU starts in the
+  fast state the load put it in, then steps down; and a load that starts
+  slow often steps up on its own by then, [GPU power
+  states](#gpu-power-states)); only at a good moment (`mayRaise` / `may_raise`;
   the Settings modal open counts as one; and for 15 s after Auto), because a
   canvas resize hitches and resets TAA's history. Two settled readings over
   82% after a raise (over 88% for a menu allowed 82%) put it back where it
@@ -543,9 +550,11 @@ a relative figure, comparable only within one power state of the GPU
   (every other known context's under its aim): a slow power state usually
   steps up under the added load. It is judged on where the smoothed GPU time
   is heading (the report before plus the change over the EMA's 0.35), once
-  two reports agree within 3%: kept within the line; else back at once (also
-  on missed frames, or with no verdict in 20 s), the scale counts as failed,
-  and no trial follows for a minute. Two trials at most between
+  two reports agree within 3% (or with no verdict in 20 s): kept within the
+  line; else back at the next good moment, so a verdict that lands after
+  play has started makes no resize over the action (at once only if frames
+  are missed meanwhile); the scale counts as failed, and no trial follows
+  for a minute. Two trials at most between
   calibrations (Auto, a mode or a cost change; a resize does not reset the
   count), the second only after a kept one or with a slow power state seen.
   (The fast-state title at 135%, true cost at 145% 83%: back in 200 of 200
@@ -557,6 +566,19 @@ a relative figure, comparable only within one power state of the GPU
   not. A scale that failed caps raises at `failed × sqrt(0.75 / 0.88)` for
   3 minutes, twice as long each time the same lever fails again (6, 12, up
   to 24 minutes) until the next calibration.
+- **A remembered start** (0.1.9): the adapters keep the levers the tuner
+  settled at (no move for 30 s, the frame rate held, the scale the tuner's)
+  for each display (`<prefix>tune_start[:<scene>]:<css w>x<css h>@<dpr>`:
+  `"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"`, believed 30 days) and,
+  at the next session's first report on the same display and refresh budget,
+  resume each lever that is **lower** than the default (`resume_taa` /
+  `resumeTaa` for TAA's render scale, `set_auto_scale` for the canvas):
+  never higher, so a raise is still earned by measurement, and the normal
+  raise path takes them back up when the figures allow. A machine that
+  needed a lowering does not replay its missed frames on every visit
+  (Dreidel Derby at 1512x982 dpr 2: every load spent ~5 s at 53–56 fps at
+  TAA 67% before going to 50%; simulated, 4 s a load → 0). Auto forgets
+  every remembered start; so does `?reset`. Not for a user's scale.
 - **Levers**, under a TAA mode: a canvas above native comes down to native
   first; then TAA's internal render scale, from the mode's own down to 50%
   (`taa-scale` → `apply_taa_scale`: no compile, history kept); then the
@@ -591,7 +613,11 @@ a relative figure, comparable only within one power state of the GPU
   (with Use Auto). Shown only at a good moment with no input for 3 s and
   nothing held (so an app passing `true` for every report still gets none
   over the action); at most once a session per kind and page
-  (sessionStorage); Dismiss, or Escape. A queued banner is dropped when the
+  (sessionStorage); Dismiss, or Escape (caught ahead of the page, in the
+  capture phase on the window, and neither the Escape nor its keyup reaches
+  the page's own handlers, so a game does not pause for it; keys pressed on
+  its buttons stay in it, down and up; hidden, it takes no keys). A queued
+  banner is dropped when the
   user presses Auto, moves the slider or picks a mode. A hook the app passes
   replaces it for that kind, so a game that handles them gets one message,
   its own. `banner: false` / `set_tune_banner(None)` turns it off; `banner:
@@ -674,10 +700,15 @@ new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
   review's model GPUs, 58.5 fps at 93% busy holds; fps under 95% of target
   does not). A tighter frame-rate line would catch more of that, and more
   noise with it (±4 fps noise already trips the 95% line now and then).
-- A load that starts slow, on a GPU the OS steps up only at 80% busy or
-  more, keeps its first-session trial within 70% and stays where the figures
-  put it (one trial up and back); once play's cost is known (or the menu
-  has been alone for 2 minutes) the trial line is 80% (75% in play).
+- On the M1 Max the slow state resolved on its own after ~10 s of
+  sustained load at ~66% busy (below). Another GPU may only step up under
+  heavier load: in a first session (play's cost unknown) its trial is kept
+  within 70%, so a GPU that waits for 80% busy or more stays where the
+  figures put it (one trial up and back); once play's cost is known (or the
+  menu has been alone for 2 minutes) the trial line is 80% (75% in play).
+- A governor that flips state every few seconds never gives a settled
+  reading inside a short good moment: the tuner then raises rarely (in the
+  review's model, 125% where a steadier GPU reaches 145%).
 - A slow power state is only seen on a frame measured faster before.
 - A scene that grows 25–60% dearer in place (more on screen) reads like a
   slow power state: the GPU time's lowering above native waits five reports
@@ -702,6 +733,20 @@ again when they run long. A paused play frame read 8.3 ms in three loads and
 9.8–10.1 in three others; the first seconds after a load read light (7.9 ms)
 before settling at 9.5–10.7 as the state stepped down.
 
+**When it steps back up** (measured 2026-12-05, a slow-state load, the same
+machine): an unchanged 1536x864 frame read 10.9–11.2 ms (~66% of the
+16.7 ms budget) for about 7 s; macOS then stepped the GPU up on its own at
+~11 s, before any trial, and the reading fell to 8.3 ms by 15 s (1.33× per
+pixel). A second possible step at 130% canvas (11.9 → 10.0 ms) was
+ambiguous. So here the slow state resolved with time alone, at ~66% busy
+after ~10 s of sustained load; it did not need more load. The tuner
+therefore makes no raise in the first 14 s of a scene (it was 8 s):
+simulated with this behaviour, a slow-state load went from 3 moves and 140 s
+to reach 135% (a trial spent at 8 s, then the settle wait pushing the raise
+past the title) to 1–2 moves and 17–52 s, at the cost of a fast-state
+load's first raise at 14 s instead of 8. The trials stay for a GPU that
+only steps up under load.
+
 What it means for a tuner that reads GPU time as headroom:
 
 - **The same scene settled at different scales**: 110% canvas in a slow
@@ -717,8 +762,8 @@ What it means for a tuner that reads GPU time as headroom:
 - **Headroom is relative to the state.** A reading under 75–80% of the
   budget is headroom in whatever state the GPU is in, and a faster state
   only adds more. A reading near the line in a slow state may not be a
-  problem at all: under more load the OS steps the GPU up rather than drop
-  frames.
+  problem at all: with time, or under more load, the OS steps the GPU up
+  rather than drop frames.
 
 So 0.1.9's tuner takes the frame rate as the signal of trouble and the GPU
 time as relative within a state: it lowers any lever on missed frames, and
