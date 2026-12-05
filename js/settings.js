@@ -59,8 +59,9 @@ export const SETTINGS_TYPES = [
 // ── ?reset ─────────────────────────────────────────────────────────────────
 
 // The keys `?reset` clears that are present now: the kit's own (`res_scale`,
-// `res_pixels`, `aa`, `stats`, every `stats_open_*`, and 0.1.6's `ss` /
-// `ss_amount`), the legacy pair, and the app's
+// `res_pixels`, `aa`, `stats`, every `stats_open_*`, 0.1.6's `ss` /
+// `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*`), the legacy pair, and
+// the app's
 // `extraKeys` (full keys). Nothing else under the prefix: a game's best
 // score or progress survives.
 export function resetKeys({ prefix, extraKeys = [], legacyAaKeys = null }) {
@@ -73,7 +74,8 @@ export function resetKeys({ prefix, extraKeys = [], legacyAaKeys = null }) {
     `${prefix}stats`,
   ];
   const open = `${prefix}stats_open_`;
-  keys.push(...storageKeys().filter((key) => key.startsWith(open)));
+  const play = `${prefix}tune_play`;
+  keys.push(...storageKeys().filter((key) => key.startsWith(open) || key === play || key.startsWith(`${play}:`)));
   if (legacyAaKeys) keys.push(...legacyAaKeys);
   keys.push(...extraKeys);
   return keys;
@@ -583,6 +585,12 @@ export class Settings {
     this.#showQualityNotice = this.#device.coarse && (!this.#resolution.isUser() || !storedAaValid);
 
     this.#build(container);
+  }
+
+  // The app's storage prefix (0.1.9: the auto-tuner keeps play's cost under
+  // it).
+  prefix() {
+    return this.#prefix;
   }
 
   // The canvas's backing-store size in device pixels.

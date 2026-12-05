@@ -17,10 +17,13 @@
 //!   Fullscreen button and F key).
 //! - **`ui`**: [`SettingsPanel`], the web-sys settings modal, compile
 //!   overlay and reduced-quality notice, and the auto-tuner on it
-//!   ([`SettingsPanel::auto_tune`]). The JS twin for pages without Rust
-//!   is `js/settings.js` in the kit repo.
+//!   ([`SettingsPanel::auto_tune`]), with its default banner
+//!   ([`TuneBannerUi`]). The JS twin for pages without Rust is
+//!   `js/settings.js` (and `js/tune.js`, `js/tune-banner.js`) in the kit
+//!   repo.
 
 mod aa;
+mod banner;
 mod config;
 mod protocol;
 mod resolution;
@@ -42,14 +45,15 @@ pub use aa::{
     density_default, migrate_legacy_aa, retune_target, AaDefaults, AaMode, AaModeInfo, DeviceClass,
     RetuneLever, UPSCALE_MIN_DPR,
 };
+pub use banner::{TuneBannerUi, TUNE_BANNER_CSS};
 pub use config::{show_quality_notice, AaSource, SettingsConfig};
 pub use protocol::{
     GpuInfo, InitSettings, SettingsOptions, SettingsToPage, SettingsToWorker, KIT_VERSION,
 };
 pub use resolution::{ResolutionPolicy, ResolutionState, USER_SCALE_GROWTH};
 pub use tune::{
-    frame_budget, frame_interval, Advice, AdviceKind, Struggle, TuneOutcome, TunePolicy,
-    TuneSummary, TuneView,
+    frame_budget, frame_interval, Advice, AdviceKind, Struggle, TuneContext, TuneOutcome,
+    TunePolicy, TuneSummary, TuneView,
 };
 
 #[cfg(feature = "renderer")]
@@ -69,4 +73,6 @@ pub use store::{observe_canvas, CanvasSize, SettingsStore};
 pub use awsm_renderer_kit_web::fullscreen;
 
 #[cfg(feature = "ui")]
-pub use ui::{AutoTuneHooks, SettingsHooks, SettingsPanel, SettingsUi};
+pub use ui::{
+    AutoTuneHooks, SettingsHooks, SettingsPanel, SettingsUi, INPUT_IDLE_MS, PLAY_RATIO_TTL_MS,
+};

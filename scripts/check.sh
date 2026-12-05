@@ -31,6 +31,8 @@ echo "== cargo test (native)"
 cargo test --workspace --quiet
 echo "== node --test (the JS twins)"
 node --test js/test/*.test.mjs
+echo "== fixtures/tune.json is what fixtures/gen-tune.mjs writes"
+node fixtures/gen-tune.mjs --check
 echo "== clippy (wasm32, all features)"
 cargo clippy --workspace --all-features $wasm --quiet -- -D warnings
 echo "== clippy (native, all targets)"

@@ -7,9 +7,9 @@
          copies simple-multithreaded-c's when it is next to the kit). -->
     <link rel="stylesheet" href="style.css" />
     <script type="module">
-      import init, { compile, ready } from './harness.js';
+      import init, { banner, compile, ready, tune } from './harness.js';
       await init();
-      window.harness = { compile, ready };
+      window.harness = { banner, compile, ready, tune };
     </script>
   </head>
   <body>

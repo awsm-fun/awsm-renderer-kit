@@ -12,26 +12,34 @@
 //! it, and the CSS.
 //!
 //! **The auto-tuner** ([`SettingsPanel::auto_tune`], 0.1.8) runs on the
-//! panel: the app feeds it the stats reports ([`SettingsPanel::tune`]) and
-//! forwards its `taa-scale` messages to the render worker; the panel tells it
-//! about resizes, slider moves, mode changes and the Auto button itself. The
-//! policy is [`crate::TunePolicy`]'s.
+//! panel: the app feeds it the stats reports ([`SettingsPanel::tune`],
+//! [`SettingsPanel::tune_in`]) and forwards its `taa-scale` messages to the
+//! render worker; the panel tells it about resizes, slider moves, mode
+//! changes and the Auto button itself. The policy is
+//! [`crate::TunePolicy`]'s. Without the app's `on_struggling` / `on_advice`
+//! the panel shows a banner ([`crate::TuneBannerUi`], 0.1.9; the twin of
+//! `js/tune-banner.js`: `.tune-banner`, `.tune-banner-text`,
+//! `.tune-banner-actions`, `.tune-banner-action`, `.tune-banner-dismiss`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use awsm_renderer_kit_web::coarse_pointer;
 use awsm_renderer_kit_web::dom::{append, attr, el, el_text, on, set_shown, Modal, ModalOptions};
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
-    Element, HtmlButtonElement, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlSelectElement,
+    AddEventListenerOptions, Element, Gamepad, GamepadButton, HtmlButtonElement, HtmlCanvasElement,
+    HtmlElement, HtmlInputElement, HtmlSelectElement, KeyboardEvent,
 };
 
+use crate::banner::{TUNE_BANNER_CSS, TUNE_BANNER_SESSION_KEY, TUNE_BANNER_STYLE_ID};
 use crate::store::{observe_canvas, CanvasSize};
 use crate::{
     show_quality_notice, AaMode, AaSource, Advice, AdviceKind, DeviceClass, GpuInfo,
     ResolutionPolicy, ResolutionState, SettingsConfig, SettingsOptions, SettingsStore,
-    SettingsToPage, Struggle, TuneOutcome, TunePolicy, TuneSummary, TuneView,
+    SettingsToPage, Struggle, TuneBannerUi, TuneContext, TuneOutcome, TunePolicy, TuneSummary,
+    TuneView,
 };
 use awsm_renderer_kit_web::now_ms;
 
@@ -103,11 +111,63 @@ pub struct AutoTuneHooks {
     /// A line for the console or a log (`auto-tune: resolution 140%`).
     pub log: Option<LogLine>,
     /// A user's resolution looks well off: the app may offer Auto
-    /// ([`SettingsPanel::use_auto`]). Once per choice.
+    /// ([`SettingsPanel::use_auto`]). Once per choice. `None`: a "slow" one
+    /// shows the panel's banner ([`SettingsPanel::set_tune_banner`]).
     pub on_advice: Option<Box<dyn FnMut(Advice)>>,
     /// Still too slow with every lever at its floor: the app's last resort
-    /// (lighter graphics). Once.
+    /// (lighter graphics). Once. `None`: the panel's banner says so.
     pub on_struggling: Option<Box<dyn FnMut(Struggle)>>,
+}
+
+/// With no `may_raise` from the app ([`SettingsPanel::tune_in`]), a good
+/// moment is this long (ms) without input (keys, pointer, wheel, touch, a
+/// gamepad), and nothing held down. The banner waits for it too.
+pub const INPUT_IDLE_MS: f64 = 3000.0;
+
+/// Play's cost relative to a menu's, kept across sessions (the store's
+/// `tune_play`, `tune_play:<scene>`), is believed this long (ms).
+pub const PLAY_RATIO_TTL_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
+
+/// The input that makes a moment busy, and what is held down until let go.
+const INPUT_EVENTS: [&str; 10] = [
+    "keydown",
+    "keyup",
+    "pointerdown",
+    "pointerup",
+    "pointercancel",
+    "pointermove",
+    "wheel",
+    "touchstart",
+    "touchend",
+    "touchcancel",
+];
+
+/// The banner, once built.
+struct Banner {
+    root: HtmlElement,
+    text: HtmlElement,
+    action: HtmlElement,
+    /// What it shows: the slow advice (Auto), or struggling (Settings).
+    slow: Rc<Cell<bool>>,
+}
+
+/// The auto-tuner's page state apart from the policy: input, the banner,
+/// play's cost kept across sessions.
+struct TuneExtra {
+    last_input: Cell<f64>,
+    /// Keys, pointers and touches down.
+    held: RefCell<std::collections::HashSet<String>>,
+    /// `None`: no banner.
+    banner_ui: RefCell<Option<TuneBannerUi>>,
+    banner: RefCell<Option<Banner>>,
+    /// Waiting for a good moment: the slow advice, or `None` for struggling.
+    queued: RefCell<Option<Option<Advice>>>,
+    /// Shown on this page, per kind (slow, struggling): without session
+    /// storage, still once.
+    shown: Cell<(bool, bool)>,
+    /// The scene key for play's cost, and the ratio stored under it.
+    scene: RefCell<String>,
+    stored_ratio: Cell<Option<f64>>,
 }
 
 struct Dom {
@@ -158,6 +218,7 @@ pub struct SettingsPanel {
     /// The auto-tuner's hooks, apart from `inner`: they are called with no
     /// borrow held (they may call back into the panel).
     tune_hooks: Rc<RefCell<Option<AutoTuneHooks>>>,
+    tune_extra: Rc<TuneExtra>,
 }
 
 impl SettingsPanel {
@@ -243,6 +304,16 @@ impl SettingsPanel {
                 on_anti_alias: None,
             })),
             tune_hooks: Rc::new(RefCell::new(None)),
+            tune_extra: Rc::new(TuneExtra {
+                last_input: Cell::new(f64::NEG_INFINITY),
+                banner_ui: RefCell::new(Some(TuneBannerUi::default())),
+                banner: RefCell::new(None),
+                queued: RefCell::new(None),
+                shown: Cell::new((false, false)),
+                held: RefCell::new(std::collections::HashSet::new()),
+                scene: RefCell::new(String::new()),
+                stored_ratio: Cell::new(None),
+            }),
         }
     }
 
@@ -342,6 +413,7 @@ impl SettingsPanel {
         if changed {
             self.emit_resize();
         }
+        *self.tune_extra.queued.borrow_mut() = None;
         let reset_taa = {
             let mut inner = self.inner.borrow_mut();
             inner
@@ -356,6 +428,7 @@ impl SettingsPanel {
     /// loaded another kind of scene): the auto-tuner tunes afresh from the
     /// default, TAA back at the mode's own scale (posted to the worker).
     pub fn cost_changed(&self) {
+        *self.tune_extra.queued.borrow_mut() = None;
         let reset_taa = {
             let mut inner = self.inner.borrow_mut();
             inner
@@ -363,7 +436,62 @@ impl SettingsPanel {
                 .as_mut()
                 .is_some_and(|tuner| tuner.cost_changed(now_ms()))
         };
+        self.seed_play_ratio();
         self.restart_from_default(reset_taa, "cost changed: tuning afresh");
+    }
+
+    /// Another kind of scene whose play cost is kept apart (0.1.9): play's
+    /// GPU cost relative to a menu's is stored under `tune_play:<scene>`
+    /// (`""`: one for the app, `tune_play`).
+    pub fn set_tune_scene(&self, scene: &str) {
+        *self.tune_extra.scene.borrow_mut() = scene.to_string();
+        self.seed_play_ratio();
+    }
+
+    fn ratio_key(&self) -> String {
+        let scene = self.tune_extra.scene.borrow();
+        let key = self.inner.borrow().store.key("tune_play");
+        if scene.is_empty() {
+            key
+        } else {
+            format!("{key}:{scene}")
+        }
+    }
+
+    /// The stored play ratio for this scene, if recent, into the tuner.
+    fn seed_play_ratio(&self) {
+        let stored = awsm_renderer_kit_web::storage::get(&self.ratio_key())
+            .and_then(|value| parse_play_ratio(&value, js_sys::Date::now()));
+        self.tune_extra.stored_ratio.set(stored);
+        if let Some(tuner) = self.inner.borrow_mut().tuner.as_mut() {
+            tuner.seed_play_ratio(stored);
+        }
+    }
+
+    /// A learned play ratio 2% or more off the stored one: stored.
+    fn persist_play_ratio(&self) {
+        let Some(ratio) = self
+            .inner
+            .borrow()
+            .tuner
+            .as_ref()
+            .and_then(|tuner| tuner.play_ratio())
+        else {
+            return;
+        };
+        if self
+            .tune_extra
+            .stored_ratio
+            .get()
+            .is_some_and(|stored| (ratio - stored).abs() < 0.02 * stored)
+        {
+            return;
+        }
+        self.tune_extra.stored_ratio.set(Some(ratio));
+        awsm_renderer_kit_web::storage::set(
+            &self.ratio_key(),
+            &format!("{ratio:.3},{}", js_sys::Date::now()),
+        );
     }
 
     fn restart_from_default(&self, reset_taa: bool, line: &str) {
@@ -383,6 +511,7 @@ impl SettingsPanel {
     /// A mode was picked (or followed the display): the auto-tuner starts
     /// over from the default, and waits for the mode's pipelines.
     fn tuner_mode_changed(&self) {
+        *self.tune_extra.queued.borrow_mut() = None;
         let tuned = {
             let mut inner = self.inner.borrow_mut();
             let now = now_ms();
@@ -434,8 +563,11 @@ impl SettingsPanel {
     pub fn auto_tune(&self, hooks: AutoTuneHooks) {
         self.inner.borrow_mut().tuner = Some(TunePolicy::new());
         *self.tune_hooks.borrow_mut() = Some(hooks);
+        let Some(window) = web_sys::window() else {
+            return;
+        };
         // Hidden, the figures mean nothing; back, they settle first.
-        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+        if let Some(document) = window.document() {
             let panel = self.clone();
             on(&document, "visibilitychange", move |_| {
                 if let Some(tuner) = panel.inner.borrow_mut().tuner.as_mut() {
@@ -443,6 +575,83 @@ impl SettingsPanel {
                 }
             });
         }
+        // Input, for a good moment when the app names none (`tune_in`) and
+        // for the banner: the last, and what is held down.
+        let extra = self.tune_extra.clone();
+        let input = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            extra.last_input.set(now_ms());
+            let key = |prefix: &str, id: String| format!("{prefix}{id}");
+            let mut held = extra.held.borrow_mut();
+            match event.type_().as_str() {
+                "keydown" | "keyup" => {
+                    if let Some(k) = event.dyn_ref::<KeyboardEvent>() {
+                        let id = key("k", k.code());
+                        if event.type_() == "keydown" {
+                            held.insert(id);
+                        } else {
+                            held.remove(&id);
+                        }
+                    }
+                }
+                "pointerdown" | "pointerup" | "pointercancel" => {
+                    if let Some(p) = event.dyn_ref::<web_sys::PointerEvent>() {
+                        let id = key("p", p.pointer_id().to_string());
+                        if event.type_() == "pointerdown" {
+                            held.insert(id);
+                        } else {
+                            held.remove(&id);
+                        }
+                    }
+                }
+                "touchstart" | "touchend" | "touchcancel" => {
+                    if let Some(t) = event.dyn_ref::<web_sys::TouchEvent>() {
+                        let touches = t.changed_touches();
+                        for index in 0..touches.length() {
+                            if let Some(touch) = touches.get(index) {
+                                let id = key("t", touch.identifier().to_string());
+                                if event.type_() == "touchstart" {
+                                    held.insert(id);
+                                } else {
+                                    held.remove(&id);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+        let options = AddEventListenerOptions::new();
+        options.set_capture(true);
+        options.set_passive(true);
+        for event in INPUT_EVENTS {
+            let _ = window.add_event_listener_with_callback_and_add_event_listener_options(
+                event,
+                input.as_ref().unchecked_ref(),
+                &options,
+            );
+        }
+        input.forget();
+        let extra = self.tune_extra.clone();
+        on(&window, "blur", move |_| extra.held.borrow_mut().clear());
+        if let Some(document) = window.document() {
+            let extra = self.tune_extra.clone();
+            on(&document, "visibilitychange", move |_| {
+                extra.held.borrow_mut().clear()
+            });
+        }
+        self.seed_play_ratio();
+    }
+
+    /// The auto-tuner's banner (0.1.9): shown when the tuner runs out of
+    /// levers (no `on_struggling`) or a user's resolution is too heavy (no
+    /// `on_advice`), at a good moment, at most once a session. On by
+    /// default with [`TuneBannerUi::default`]'s words; `None` turns it off.
+    pub fn set_tune_banner(&self, ui: Option<TuneBannerUi>) {
+        if let Some(banner) = self.tune_extra.banner.borrow_mut().take() {
+            banner.root.remove();
+        }
+        *self.tune_extra.banner_ui.borrow_mut() = ui;
     }
 
     /// The scene is on screen, after start-up and after every reload (the
@@ -455,28 +664,69 @@ impl SettingsPanel {
 
     /// A stats report's figures (skip reports that still have a `status`).
     /// `may_raise`: a good moment for a canvas resize (between rounds, a
-    /// menu; `true` for an app without such moments). The Settings modal
-    /// being open counts as one.
+    /// menu); its context is [`TuneContext::from_may_raise`]. The Settings
+    /// modal being open counts as one. `tune_in(summary, Some(may_raise),
+    /// None)`.
     pub fn tune(&self, summary: TuneSummary, may_raise: bool) {
+        self.tune_in(summary, Some(may_raise), None);
+    }
+
+    /// A stats report's figures, with what the app knows of the moment
+    /// (0.1.9). `may_raise`: a good moment for a canvas resize (a menu,
+    /// between rounds, a countdown, a pause); `None`: when there has been no
+    /// input for [`INPUT_IDLE_MS`]. `context`: what the frames show; `None`:
+    /// a good moment the app named is a menu and the rest play (as
+    /// [`Self::tune`]), and with no `may_raise` either, play. The Settings
+    /// modal being open counts as a good moment.
+    pub fn tune_in(
+        &self,
+        summary: TuneSummary,
+        may_raise: Option<bool>,
+        context: Option<TuneContext>,
+    ) {
         let hidden = web_sys::window()
             .and_then(|w| w.document())
             .is_some_and(|d| d.hidden());
         if hidden {
             return;
         }
-        let outcome = {
+        let idle = self.input_idle();
+        let (outcome, may, open) = {
             let mut inner = self.inner.borrow_mut();
             if inner.compiling_until.is_some_and(|until| now_ms() < until) {
                 return;
             }
-            let may_raise = may_raise || inner.dom.settings.is_open();
+            let open = inner.dom.settings.is_open();
+            let may = may_raise.unwrap_or(idle) || open;
+            let context = context.unwrap_or(match may_raise {
+                Some(_) => TuneContext::from_may_raise(may),
+                None => TuneContext::Play,
+            });
             let view = inner.tune_view();
             let Some(tuner) = inner.tuner.as_mut() else {
                 return;
             };
-            tuner.report(now_ms(), &summary, &view, may_raise)
+            (
+                tuner.report_in(now_ms(), &summary, &view, may, context),
+                may,
+                open,
+            )
         };
-        self.apply_tune(outcome);
+        // The banner: a good moment with no input (an app that passes `true`
+        // for every report still gets no banner over the action).
+        self.apply_tune(outcome, may && (idle || open));
+        self.persist_play_ratio();
+    }
+
+    /// No input for [`INPUT_IDLE_MS`] and nothing held (a gamepad in use
+    /// counts as input now).
+    fn input_idle(&self) -> bool {
+        let now = now_ms();
+        if gamepad_active() {
+            self.tune_extra.last_input.set(now);
+        }
+        self.tune_extra.held.borrow().is_empty()
+            && now - self.tune_extra.last_input.get() >= INPUT_IDLE_MS
     }
 
     fn tune_log(&self, line: &str) {
@@ -490,7 +740,7 @@ impl SettingsPanel {
         }
     }
 
-    fn apply_tune(&self, outcome: TuneOutcome) {
+    fn apply_tune(&self, outcome: TuneOutcome, quiet: bool) {
         if let Some(scale) = outcome.canvas {
             if let Some(applied) = self.set_auto_scale(scale) {
                 self.tune_log(&format!(
@@ -528,6 +778,11 @@ impl SettingsPanel {
                 if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
                     hooks.on_advice = Some(hook);
                 }
+            } else if advice.kind == AdviceKind::Slow {
+                let mut queued = self.tune_extra.queued.borrow_mut();
+                if queued.is_none() {
+                    *queued = Some(Some(advice));
+                }
             }
         }
         if let Some(struggle) = outcome.struggling {
@@ -549,8 +804,162 @@ impl SettingsPanel {
                 if let Some(hooks) = self.tune_hooks.borrow_mut().as_mut() {
                     hooks.on_struggling = Some(hook);
                 }
+            } else {
+                *self.tune_extra.queued.borrow_mut() = Some(None);
             }
         }
+        // At a good moment with no input, not over the action.
+        if quiet {
+            let queued = self.tune_extra.queued.borrow_mut().take();
+            if let Some(advice) = queued {
+                self.show_tune_banner(advice);
+            }
+        }
+    }
+
+    /// Shows the auto-tuner's banner now: for a user's resolution that is
+    /// too heavy (`Some(advice)`, offering Auto) or for every lever at its
+    /// floor (`None`, pointing at Settings). At most once a session per kind
+    /// and page; nothing after `set_tune_banner(None)`. The panel calls it
+    /// itself for a missing hook; an app's own hook may call it too.
+    pub fn show_tune_banner(&self, advice: Option<Advice>) {
+        let Some(ui) = self.tune_extra.banner_ui.borrow().clone() else {
+            return;
+        };
+        let kind = if advice.is_some() {
+            "slow"
+        } else {
+            "struggling"
+        };
+        let window = web_sys::window();
+        let path = window
+            .as_ref()
+            .and_then(|w| w.location().pathname().ok())
+            .unwrap_or_default();
+        let key = format!("{TUNE_BANNER_SESSION_KEY}:{path}:{kind}");
+        let storage = window.and_then(|w| w.session_storage().ok().flatten());
+        let (slow_shown, struggling_shown) = self.tune_extra.shown.get();
+        let shown = if advice.is_some() {
+            slow_shown
+        } else {
+            struggling_shown
+        };
+        if shown
+            || storage
+                .as_ref()
+                .and_then(|s| s.get_item(&key).ok().flatten())
+                .as_deref()
+                == Some("1")
+        {
+            return;
+        }
+        if self.tune_extra.banner.borrow().is_none() {
+            let Some(banner) = self.build_banner(&ui) else {
+                return;
+            };
+            *self.tune_extra.banner.borrow_mut() = Some(banner);
+        }
+        // Shown: only now that it is built.
+        self.tune_extra.shown.set(if advice.is_some() {
+            (true, struggling_shown)
+        } else {
+            (slow_shown, true)
+        });
+        if let Some(storage) = &storage {
+            let _ = storage.set_item(&key, "1");
+        }
+        self.tune_log(&format!("banner: {kind}"));
+        if let Some(banner) = self.tune_extra.banner.borrow().as_ref() {
+            banner.slow.set(advice.is_some());
+            banner.text.set_text_content(Some(""));
+            banner.action.set_text_content(Some(if advice.is_some() {
+                &ui.auto_label
+            } else {
+                &ui.settings_label
+            }));
+            set_shown(&banner.root, true);
+            // The text once it is displayed: a live region announces a
+            // change, not a node that appears with its text.
+            let (text, root, words) = (
+                banner.text.clone(),
+                banner.root.clone(),
+                ui.text(advice.as_ref()),
+            );
+            let later = Closure::once_into_js(move || {
+                if !root.hidden() {
+                    text.set_text_content(Some(&words));
+                }
+            });
+            if let Some(window) = web_sys::window() {
+                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                    later.unchecked_ref(),
+                    50,
+                );
+            }
+        }
+    }
+
+    fn build_banner(&self, ui: &TuneBannerUi) -> Option<Banner> {
+        let document = web_sys::window()?.document()?;
+        add_banner_style(&document);
+        let root = el("div", "tune-banner");
+        let _ = root.style().set_property("z-index", "24");
+        let text = el("p", "tune-banner-text");
+        attr(&text, "role", "status");
+        attr(&text, "aria-live", "polite");
+        let actions = el("div", "tune-banner-actions");
+        let action = el("button", "tune-banner-action");
+        attr(&action, "type", "button");
+        let dismiss = el_text("button", "tune-banner-dismiss", &ui.dismiss_label);
+        attr(&dismiss, "type", "button");
+        append(&actions, &action);
+        append(&actions, &dismiss);
+        append(&root, &text);
+        append(&root, &actions);
+        // Keys pressed on its buttons stay here (a game listening on the
+        // window does not see Enter or Space).
+        on(&root, "keydown", |event| {
+            if event
+                .dyn_ref::<KeyboardEvent>()
+                .is_some_and(|key| key.key() != "Escape")
+            {
+                event.stop_propagation();
+            }
+        });
+        // Escape dismisses it.
+        let shown = root.clone();
+        if let Some(window) = web_sys::window() {
+            on(&window, "keydown", move |event| {
+                if !shown.hidden()
+                    && event
+                        .dyn_ref::<KeyboardEvent>()
+                        .is_some_and(|key| key.key() == "Escape")
+                {
+                    set_shown(&shown, false);
+                }
+            });
+        }
+        let slow = Rc::new(Cell::new(false));
+        let (panel, shown, is_slow) = (self.clone(), root.clone(), slow.clone());
+        on(&action, "click", move |_| {
+            set_shown(&shown, false);
+            if is_slow.get() {
+                panel.use_auto();
+            } else {
+                panel.open();
+            }
+        });
+        let shown = root.clone();
+        on(&dismiss, "click", move |_| set_shown(&shown, false));
+        set_shown(&root, false);
+        let body: Element = document.body()?.into();
+        append(&body, &root);
+        Some(Banner {
+            root,
+            text,
+            action,
+            slow,
+        })
     }
 
     /// Starts following the canvas size and the controls.
@@ -655,6 +1064,7 @@ impl SettingsPanel {
 
     /// The slider's value, chosen: the user's scale, stored.
     fn choose_scale(&self) {
+        *self.tune_extra.queued.borrow_mut() = None;
         {
             let mut inner = self.inner.borrow_mut();
             let percent = inner
@@ -848,6 +1258,65 @@ pub(crate) fn resolution_label(percent: u32, auto: bool) -> String {
 /// After a mode pick, reports are ignored this long at the most if no
 /// `aa-compile-done` arrives (an older worker).
 const COMPILE_WAIT_MS: f64 = 30_000.0;
+
+/// The banner's default look, once per document: a constructed stylesheet
+/// (`adoptedStyleSheets`: a strict CSP's style-src does not block it), else a
+/// `<style>` at the start of `<head>`.
+fn add_banner_style(document: &web_sys::Document) {
+    let sheets = document.adopted_style_sheets();
+    let adopted = web_sys::CssStyleSheet::new().ok().and_then(|sheet| {
+        let mine = sheets.iter().any(|s| {
+            js_sys::Reflect::get(&s, &"awsmKitTuneBanner".into()).is_ok_and(|v| v.is_truthy())
+        });
+        if mine {
+            return Some(());
+        }
+        sheet.replace_sync(TUNE_BANNER_CSS).ok()?;
+        let _ = js_sys::Reflect::set(&sheet, &"awsmKitTuneBanner".into(), &true.into());
+        let list = js_sys::Array::of1(&sheet);
+        for s in sheets.iter() {
+            list.push(&s);
+        }
+        document.set_adopted_style_sheets(&list);
+        Some(())
+    });
+    if adopted.is_some() || document.get_element_by_id(TUNE_BANNER_STYLE_ID).is_some() {
+        return;
+    }
+    if let (Ok(style), Some(head)) = (document.create_element("style"), document.head()) {
+        style.set_id(TUNE_BANNER_STYLE_ID);
+        style.set_text_content(Some(TUNE_BANNER_CSS));
+        let _ = head.prepend_with_node_1(&style);
+    }
+}
+
+/// A stored play ratio (`"1.300,<epoch ms>"`), if recent.
+fn parse_play_ratio(value: &str, now_epoch: f64) -> Option<f64> {
+    let (ratio, at) = value.split_once(',')?;
+    let (ratio, at) = (ratio.parse::<f64>().ok()?, at.parse::<f64>().ok()?);
+    (ratio.is_finite() && now_epoch - at <= PLAY_RATIO_TTL_MS).then_some(ratio)
+}
+
+/// A gamepad in use now: a button down or a stick off centre (a frame
+/// without the gamepad permission refuses: none).
+fn gamepad_active() -> bool {
+    let Some(pads) = web_sys::window().and_then(|w| w.navigator().get_gamepads().ok()) else {
+        return false;
+    };
+    pads.iter().any(|pad| {
+        let Ok(pad) = pad.dyn_into::<Gamepad>() else {
+            return false;
+        };
+        pad.buttons()
+            .iter()
+            .filter_map(|b| b.dyn_into::<GamepadButton>().ok())
+            .any(|b| b.pressed())
+            || pad
+                .axes()
+                .iter()
+                .any(|a| a.as_f64().is_some_and(|a| a.abs() > 0.3))
+    })
+}
 
 /// The row's tooltip (label and slider).
 const RESOLUTION_TITLE: &str = "The canvas resolution. Above 100% the canvas renders more pixels \

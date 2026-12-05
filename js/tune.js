@@ -4,27 +4,53 @@
 // page's Settings (settings.js).
 //
 // What it is for: at least 60 fps with headroom, then the sharpest picture
-// that fits. It follows the GPU from the stats reports (the `stats` message,
-// about once a second; `summary.gpuMs` is null for a window without a fresh
-// GPU sample, and then only the frame rate counts):
+// that fits. It follows the stats reports (the `stats` message, about once a
+// second; `summary.gpuMs` is null for a window without a fresh GPU sample).
+// The frame rate says when a frame is in trouble; the GPU time is a relative
+// figure: drivers run the GPU in a slower power state when frames finish
+// early, or hold it busy at a share of their choosing (the same frame
+// ~1.35–1.4× dearer), so a slow state hides headroom that more load usually
+// uncovers (README, "GPU power states").
 //
 //   budget  the frame interval of the slowest rate at or above 60 fps that
 //           divides the refresh (60 Hz: 16.7 ms, 120 Hz: 16.7, 144 Hz: 13.9,
 //           110 Hz: 9.1, 240 Hz: 16.7); a refresh slower than 60 Hz is never
 //           believed (a slow GPU holds the page's own frames back too)
-//   lower   after two reports over 88% of the budget, or over 75% with the
-//           frame rate under 95% of its target, to 75% of it
-//   raise   when the cost at the raised scale, predicted with a fixed share of
-//           the frame that does not depend on the pixels (learned from the
-//           reports either side of a canvas move, else 40%), stays within
-//           75% (at a good moment, 75% of play's cost too, from how much
-//           dearer play has read); only for a gain worth a canvas resize (~10%), only on a
-//           settled reading (right after a resize the smoothed GPU time
-//           lags), only at a good moment (`mayRaise`: between rounds, a title
-//           screen, the Settings open; and for 15 s after Auto), never in the
-//           first 8 s of a scene, and not back up to a scale that went over
-//           budget for 3 minutes. Two settled readings over 82% after a raise
-//           take it back
+//   lower   frames missed (under 95% of the target rate) with the GPU over
+//           75%, two reports: any lever, to where the cost model puts the GPU
+//           at 75%. Without a GPU figure: under 95%, two reports, 10% lower.
+//           The GPU time alone (over 88%, the frame rate held) moves only a
+//           canvas above native, toward native, after two reports (five while
+//           the reading is a slow power state's: 1.25–1.6× the fastest settled
+//           reading of the same frame), and that lowering is a probe: if the
+//           reading does not fall by half of what the pixels predict, the
+//           canvas goes back and the GPU time alone lowers nothing more. Never
+//           TAA's render scale or the canvas below native without missed frames
+//   raise   when the cost at the raised scale, by the cost model (a share of
+//           the frame that does not grow with the pixels: learned from the
+//           reports either side of a canvas move, else 40%), keeps every
+//           context it knows within its aim: play 75%; a menu 82% once play's
+//           cost is known and the frame rate holds, 75% otherwise. Play's cost
+//           is its peak settled reading (5 minutes) at this size, or play's
+//           ratio to a menu (kept across sessions by the Tuner). Only for a
+//           gain worth a canvas resize (~10%), on a settled reading, at a good
+//           moment (`mayRaise`; the Settings open; 15 s after Auto), never in
+//           the first 8 s of a scene, not back to a failed scale (3 minutes,
+//           doubling each time the lever fails again). Two settled readings
+//           over 82% after a raise put it back where it came from. A raise a
+//           settled reading in play allows waits for the next good moment (a
+//           minute at most) and is made at its first report
+//   trial   no raise fits, the frame rate holds and the GPU reads (and is
+//           heading) under the trial line (play 75%; a menu 80%, 70% while
+//           play's cost is unknown): one step up if its predicted cost stays
+//           under 88% where it is watched (others under their aim). Judged on
+//           where the smoothed GPU time is heading (two reports agreeing):
+//           kept within the line, else back at once (also on missed frames,
+//           or no verdict in 20 s), the scale failed, no trial for a minute.
+//           Two trials at most between calibrations, the second only after a
+//           kept one or with a slow power state seen
+//   bounds  canvas moves that answer no missed frame: four in any ten
+//           minutes (Auto clears the count; a resize does not)
 //   levers  under TAA: a canvas above native comes down to native first, then
 //           TAA's internal render scale (the mode's own down to 50%: a
 //           `taa-scale` message to the render worker, no compile, no history
@@ -33,18 +59,20 @@
 //
 // The first move after start (and after Auto, a mode change or a cost
 // change) goes straight to where the figures point; later ones move at most
-// 15%. If lowering on the frame rate twice gains no frame rate, the rate is
+// 15%. If lowering on missed frames twice gains no frame rate, the rate is
 // capped by something else (a throttled page, a 50 Hz display): the levers
-// go back, and the frame rate alone moves nothing more. A resolution the user
-// chose is never moved: `onAdvice` hears if it looks well off, once per
-// choice. Every lever at its floor and still too slow for 8 reports:
-// `onStruggling`, once (an app's last resort, such as lighter graphics).
+// go back, and missed frames move nothing more. A resolution the user chose
+// is never moved: `onAdvice` hears if frames are missed at it (or it has room
+// for much more), once per choice. Every lever at its floor and still too
+// slow for 8 reports: `onStruggling`, once (an app's last resort, such as
+// lighter graphics). Without those hooks the kit's banner (tune-banner.js)
+// says so.
 //
 //   import { Tuner } from './kit/tune.js';
 //   const tuner = new Tuner({ settings, post: (msg) => worker.postMessage(msg) });
-//   tuner.ready();                        // the scene is on screen (again)
-//   tuner.report(statsMessage, mayRaise); // each stats report
-//   tuner.costChanged();                  // the app changed what a frame costs
+//   tuner.ready();                                 // the scene is on screen (again)
+//   tuner.report(statsMessage, mayRaise, context); // each stats report
+//   tuner.costChanged();                           // the app changed what a frame costs
 //
 // The render worker applies `{ type: 'taa-scale', scale }` with the crate's
 // `apply_taa_scale` (it is one of the kit's `SettingsToWorker` messages).
@@ -53,19 +81,43 @@
 export const SLOWEST_REFRESH_MS = 1000 / 60;
 export const GPU_OVER = 0.88;
 export const GPU_AIM = 0.75;
+export const GPU_MENU_AIM = 0.82;
 export const GPU_UNDER = 0.62;
 export const RAISE_CHECK = 0.82;
+export const TRIAL_KEEP = 0.8;
+export const TRIAL_FIRST_KEEP = 0.7;
 export const FPS_MISS_SHARE = 0.95;
-export const NO_TIMING_FPS_SHARE = 0.85;
+export const NO_TIMING_FPS_SHARE = 0.95;
 export const NO_TIMING_FACTOR = 0.9;
 export const RATE_CAP_GAIN = 1.03;
+export const HEAVY_HOLD_REPORTS = 5;
+export const PROBE_FALL_SHARE = 0.5;
+export const FLIP_MIN = 1.25;
+export const FLIP_MAX = 1.6;
+export const STATS_EMA = 0.35;
+export const TRIAL_AGREE = 0.03;
+export const TRIAL_WATCH_MS = 20_000;
+export const TRIAL_BACKOFF_MS = 60_000;
+export const TRIAL_MAX = 2;
+export const CONTEXT_SETTLE_MS = 5000;
+export const PENDING_TTL_MS = 60_000;
+export const MENU_ALONE_MS = 120_000;
+export const MOVE_BUDGET = 4;
+export const MOVE_WINDOW_MS = 600_000;
+export const PLAY_RATIO_MIN = 0.25;
+export const PLAY_RATIO_MAX = 4;
 export const TUNE_MAX_STEP = 0.15;
 export const TUNE_GAP_MS = 3000;
 export const TUNE_WARMUP_MS = 2500;
 export const RAISE_WARMUP_MS = 8000;
 export const RAISE_NOW_MS = 15_000;
 export const FAILED_TTL_MS = 180_000;
+export const FAILED_TTL_MAX_MS = 1_440_000;
 export const TAA_MIN_SCALE = 0.5;
+// The cost model of every move. Not resolution-independent work (~1 ms of ~8
+// in a Metal trace): the GPU time grows slower than the pixel count (100% →
+// 145%: 8.4 → 11.9 ms in play, a share of ~0.6; the title 8.05 → 13.8, ~0.35;
+// M1 Max, the fast power state). See the crate's docs.
 export const RAISE_FIXED_SHARE = 0.4;
 export const RAISE_MIN_GAIN = 0.1;
 export const SETTLE_SHARE = 0.02;
@@ -73,12 +125,18 @@ export const LEARN_WINDOW_MS = 30_000;
 export const LEARN_MIN_SPREAD = 0.1;
 export const LEARN_MAX_SHARE = 0.6;
 export const MOMENT_WINDOW_MS = 300_000;
+// 0.1.8's cap on how much dearer play may read than a menu; unused since
+// 0.1.9 (each context's own readings limit a raise).
 export const MOMENT_MAX_RATIO = 3;
 export const ADVICE_REPORTS = 3;
 export const ADVICE_GAP = 0.15;
 export const STRUGGLE_REPORTS = 8;
 export const STRUGGLE_FPS_SHARE = 0.8;
 export const STRUGGLE_FPS_SHARE_TIMED = 0.92;
+// The page adapter: with no `mayRaise` from the app, a good moment is this
+// long (ms) without input (keys, pointer, wheel, touch, a gamepad), and
+// nothing held down.
+export const INPUT_IDLE_MS = 3000;
 
 const believed = (refreshMs) =>
   Math.min(Number.isFinite(refreshMs) && refreshMs > 0 ? refreshMs : SLOWEST_REFRESH_MS, SLOWEST_REFRESH_MS);
@@ -101,28 +159,74 @@ function onGrid(scale, step) {
   return Math.floor(scale * steps + 1e-9) / steps;
 }
 
+// How many times the pixels a frame costing `ms` can have for `aim`, with
+// `share` of it not growing with them.
+const room = (aim, ms, share) => Math.max((aim / ms - share) / (1 - share), 0);
+
 const has = (value) => value !== null && value !== undefined;
 
+// The same frame: the same pixels, TAA scale and context.
+const sameFrame = (a, b) => a.context === b.context && a.taa === b.taa && Math.abs(a.pixels - b.pixels) <= 1e-6 * a.pixels;
+
+// The context of a report from `mayRaise` alone (0.1.8's meaning): a good
+// moment is a menu, the rest is play.
+export const contextOf = (mayRaise) => (mayRaise ? 'menu' : 'play');
+
+// A failed scale, while it is remembered.
+const live = (failed, now) => (failed !== null && now - failed.at <= failed.ttl ? failed.scale : null);
+
+// `scale` failed at `now` (the lower of it and a live earlier failure), the
+// `count`th failure of its lever: its TTL doubles each time.
+function fail(failed, scale, now, count) {
+  const was = live(failed, now);
+  const ttl = Math.min(FAILED_TTL_MS * 2 ** Math.min(Math.max(count - 1, 0), 8), FAILED_TTL_MAX_MS);
+  return { scale: was === null ? scale : Math.min(was, scale), at: now, ttl };
+}
+
+// Not back up to a failed scale: under it by the room between the aim and
+// the lowering line.
+function cap(failed, now, step) {
+  const was = live(failed, now);
+  return was === null ? Infinity : onGrid(was * Math.sqrt(GPU_AIM / GPU_OVER), step);
+}
+
 // The policy, pure and clock-free (`now` is passed in): the twin of the
-// crate's TunePolicy. `view` is Settings.tuneView(); `summary` a stats
-// report's { gpuMs, fps, refreshMs }. report() returns { canvas, taa,
-// advice, struggling } (each null when there is nothing to do).
+// crate's TunePolicy (whose docs say why each rule is there). `view` is
+// Settings.tuneView(); `summary` a stats report's { gpuMs, fps, refreshMs };
+// `context` 'menu' or 'play' (default: contextOf(mayRaise)). report()
+// returns { canvas, taa, advice, struggling } (each null when there is
+// nothing to do).
 export class TunePolicy {
   #readyAt = null;
+  #firstAt = null; // the first judged report (MENU_ALONE_MS)
+  #playSeen = false; // a report in play has come
+  #contextSince = null; // { context, at }: the context of the report before, and since when
   #tunedAt = 0;
   #overCount = 0;
   #taaScale = null; // the render scale asked of the worker; null: the mode's
   #calibrated = false;
   #raiseUntil = null; // after Auto: raising needs no good moment until then
-  #checking = null; // a raise awaits its check: heavy settled readings so far
+  #check = null; // a move awaiting its check: { strikes, canvas, taa, trial: { to, at, heading } | null }
   #lastGpu = null; // the report before's GPU time (settled readings)
-  #failedCanvas = null; // { scale, at }: went over budget
+  #failedCanvas = null; // { scale, at, ttl }: went over budget
   #failedTaa = null;
+  #canvasFails = 0; // failures of each lever since the last calibration
+  #taaFails = 0;
   #movedAt = null; // the measurement at the last canvas move
   #pair = null; // [before, after] a canvas move
-  #quietRef = null; // the latest settled reading at a good moment …
-  #busyRef = null; // … and at another (in play): how much dearer play is
-  #probe = null; // lowering on the frame rate: { canvas, taa, fps, misses, pending }
+  #menuRef = null; // a menu's latest settled reading
+  #playPeaks = []; // play's peak settled reading of each frame
+  #learnedRatio = null; // play's cost over a menu's: learned here …
+  #seededRatio = null; // … and from an earlier session
+  #fastest = []; // the fastest settled reading of each frame
+  #pending = null; // a raise worked out in play: { from, to, taa, at, menu, play }
+  #trials = 0;
+  #trialFails = 0;
+  #trialAfter = null;
+  #moves = []; // when canvas moves that answered no missed frame were made
+  #gpuProbe = null; // a lowering on the GPU time alone: { from, context, pixels, before, failed }
+  #gpuLoweringOff = false;
+  #probe = null; // lowering on missed frames: { canvas, taa, fps, misses, pending }
   #rateCapped = false; // the frame rate is capped by something else
   #struggleCount = 0;
   #struggled = false;
@@ -140,20 +244,38 @@ export class TunePolicy {
     return this.#taaScale;
   }
 
+  // How much dearer play reads than a menu at the same pixels, as learned in
+  // this session (null: not yet): the Tuner keeps it for the next session.
+  playRatio() {
+    return this.#learnedRatio;
+  }
+
+  // Play's cost relative to a menu's from an earlier session (null: none).
+  seedPlayRatio(ratio) {
+    this.#seededRatio = Number.isFinite(ratio) ? Math.min(Math.max(ratio, PLAY_RATIO_MIN), PLAY_RATIO_MAX) : null;
+  }
+
   restart(now) {
+    this.#contextSince = null;
     this.#struggleCount = 0;
     this.#overCount = 0;
     this.#advice = null;
     this.#lastGpu = null;
     this.#probe = null;
+    this.#pending = null;
     this.#tunedAt = now;
   }
 
+  // The size changed: measured afresh, failed scales may be tried again; the
+  // trials and the moves made still count.
   resized(now) {
     this.#advised = false;
     this.#failedCanvas = null;
     this.#failedTaa = null;
     this.#rateCapped = false;
+    this.#check = null;
+    this.#gpuProbe = null;
+    this.#gpuLoweringOff = false;
     this.restart(now);
   }
 
@@ -166,42 +288,58 @@ export class TunePolicy {
     this.#taaScale = null;
     this.#calibrated = false;
     this.#advised = false;
-    this.#checking = null;
+    this.#check = null;
     this.#failedCanvas = null;
     this.#failedTaa = null;
+    this.#canvasFails = 0;
+    this.#taaFails = 0;
     this.#movedAt = null;
     this.#pair = null;
-    this.#quietRef = null;
-    this.#busyRef = null;
+    this.#menuRef = null;
+    this.#playPeaks = [];
+    this.#learnedRatio = null;
+    this.#fastest = [];
+    this.#trials = 0;
+    this.#trialFails = 0;
+    this.#trialAfter = null;
+    this.#gpuProbe = null;
+    this.#gpuLoweringOff = false;
     this.#rateCapped = false;
     this.restart(now);
   }
 
   // The app changed what a frame costs (lighter graphics, another scene):
-  // tune afresh. Returns whether the TAA render scale was the tuner's (post
-  // the mode's own again).
+  // tune afresh, and forget a seeded play ratio. Returns whether the TAA
+  // render scale was the tuner's (post the mode's own again).
   costChanged(now) {
     const hadTaa = this.#taaScale !== null;
     this.modeChanged(now);
+    this.#seededRatio = null;
     return hadTaa;
   }
 
-  // The Auto button: costChanged, and raising needs no good moment for a
-  // while (the user asked).
+  // The Auto button: costChanged, the moves made no longer count, and
+  // raising needs no good moment for a while (the user asked).
   recalibrate(now) {
     const hadTaa = this.costChanged(now);
+    this.#moves = [];
     this.#raiseUntil = now + RAISE_NOW_MS;
     return hadTaa;
   }
 
-  report(now, summary, view, mayRaise) {
+  report(now, summary, view, mayRaise, context = null) {
     const out = { canvas: null, taa: null, advice: null, struggling: null };
     if (this.#readyAt === null || now - this.#readyAt < TUNE_WARMUP_MS) return out;
+    const ctx = context ?? contextOf(mayRaise);
+    this.#firstAt ??= now;
+    if (ctx === 'play') this.#playSeen = true;
+    if (this.#contextSince === null || this.#contextSince.context !== ctx) this.#contextSince = { context: ctx, at: now };
     const gpu = has(summary.gpuMs) ? summary.gpuMs : null;
     const fps = has(summary.fps) ? summary.fps : null;
+    const previous = this.#lastGpu;
     // Settled: within SETTLE_SHARE of the report before (the stats smooth
     // the GPU time; right after a resize it still carries the old cost).
-    const settled = gpu !== null && this.#lastGpu !== null && Math.abs(gpu - this.#lastGpu) <= SETTLE_SHARE * gpu;
+    const settled = gpu !== null && previous !== null && Math.abs(gpu - previous) <= SETTLE_SHARE * gpu;
     this.#lastGpu = gpu;
     if (now - this.#tunedAt < TUNE_GAP_MS) return out;
     const budget = frameBudget(summary.refreshMs);
@@ -212,7 +350,8 @@ export class TunePolicy {
       out.advice = this.#advise(gpu, fps, budget, view, mayRaise);
       return out;
     }
-    // A lowering on the frame rate that gained none, twice: something else
+    this.#moves = this.#moves.filter((at) => now - at < MOVE_WINDOW_MS);
+    // A lowering on missed frames that gained none, twice: something else
     // caps the rate. The levers go back.
     const probe = this.#probe;
     if (probe?.pending) {
@@ -228,56 +367,159 @@ export class TunePolicy {
       }
     }
     const raiseOk = Boolean(mayRaise) || (this.#raiseUntil !== null && now <= this.#raiseUntil);
-    const sample =
-      gpu === null || !settled
-        ? null
-        : { at: now, pixels: view.nativePixels * view.scale * view.scale, taa, quiet: Boolean(mayRaise), ms: gpu };
-    this.#learn(sample);
-    let lower = null;
+    const reading = gpu === null ? null : { at: now, pixels: view.nativePixels * view.scale * view.scale, taa, context: ctx, ms: gpu };
+    const sample = settled ? reading : null;
+    // Where the smoothed GPU time is heading (the report before plus the
+    // change over the stats' smoothing).
+    const heading = gpu !== null && previous !== null ? previous + (gpu - previous) / STATS_EMA : null;
+    const slow = this.#observe(reading, sample, now);
+    const missed = !this.#rateCapped && fps !== null && fps < target * FPS_MISS_SHARE;
+    const holding = !this.#rateCapped && fps !== null && fps >= target * FPS_MISS_SHARE;
+    // A lowering on the GPU time alone: did the reading fall as the pixels
+    // did? If not, back, and the GPU time alone lowers no more.
+    const gpuProbe = this.#gpuProbe;
+    if (gpuProbe !== null && sample !== null && sample.context === gpuProbe.context) {
+      this.#gpuProbe = null;
+      const share = RAISE_FIXED_SHARE;
+      const expected = gpuProbe.before * (share + ((1 - share) * sample.pixels) / gpuProbe.pixels);
+      if (gpuProbe.before - sample.ms < PROBE_FALL_SHARE * (gpuProbe.before - expected)) {
+        this.#gpuLoweringOff = true;
+        this.#overCount = 0;
+        this.#failedCanvas = gpuProbe.failed;
+        if (Math.abs(view.scale - gpuProbe.from) >= 0.01) this.#countedCanvas(gpuProbe.from, now, out);
+        this.#movedAt = null;
+        return out;
+      }
+    }
+    // A trial is judged on the GPU time it is heading for: two reports
+    // agreeing, kept within its line; back at once on missed frames.
+    const check = this.#check;
+    if (check?.trial) {
+      const trial = check.trial;
+      const line = budget * this.#trialLine(ctx, now, taa);
+      let verdict = null;
+      if (missed || now - trial.at > TRIAL_WATCH_MS) verdict = false;
+      else if (heading !== null && trial.heading !== null && Math.abs(heading - trial.heading) <= TRIAL_AGREE * Math.max(heading, trial.heading)) {
+        verdict = (heading + trial.heading) / 2 <= line;
+      }
+      if (verdict === true) {
+        this.#check = null;
+      } else if (verdict === false) {
+        this.#check = null;
+        this.#overCount = 0;
+        this.#trialFailed(trial.to, now);
+        if (check.canvas !== null && Math.abs(view.scale - check.canvas) >= 0.01) this.#countedCanvas(check.canvas, now, out);
+        this.#movedAt = null;
+        return out;
+      } else {
+        this.#check = { ...check, trial: { ...trial, heading } };
+      }
+    }
+    let lower = null; // { gpu } or { factor }
     let byFps = false;
+    let gpuOnly = false;
     if (gpu === null) {
       // No GPU figure (no timestamp queries, or none fresh): the frame rate.
       const over = !this.#rateCapped && fps !== null && fps < target * NO_TIMING_FPS_SHARE;
       this.#overCount = over ? this.#overCount + 1 : 0;
       if (this.#overCount >= 2) {
-        lower = NO_TIMING_FACTOR;
+        lower = { factor: NO_TIMING_FACTOR };
         byFps = true;
       }
     } else {
       const heavy = gpu > budget * GPU_OVER;
+      // Still coming down, the frame rate held: the smoothed figure catching
+      // up with a lowering overstates the frame.
+      const catchingUp = holding && previous !== null && gpu < previous * (1 - SETTLE_SHARE);
       // A GPU this busy and frames missing: a 1 s mean near the budget hides
       // the frames over it.
-      const missing = !this.#rateCapped && gpu > budget * GPU_AIM && fps !== null && fps < target * FPS_MISS_SHARE;
-      this.#overCount = heavy || missing ? this.#overCount + 1 : 0;
-      if (this.#overCount >= 2) {
-        lower = Math.sqrt((budget * GPU_AIM) / gpu);
+      const missing = missed && gpu > budget * GPU_AIM;
+      // The GPU time alone: only a canvas above native comes down for it,
+      // while that shows it helps.
+      const alone =
+        heavy && !missing && !catchingUp && view.scale > 1 + 1e-3 && !this.#gpuLoweringOff && this.#moves.length < MOVE_BUDGET;
+      this.#overCount = missing || alone ? this.#overCount + 1 : 0;
+      if (missing && this.#overCount >= 2) {
+        lower = { gpu };
         byFps = !heavy;
+      } else if (alone && this.#overCount >= (slow ? HEAVY_HOLD_REPORTS : 2)) {
+        lower = { gpu };
+        gpuOnly = true;
       }
     }
-    // A raise is checked: two settled readings over RAISE_CHECK take it back.
-    if (lower === null && this.#checking !== null && settled) {
-      if (gpu > budget * RAISE_CHECK) {
-        this.#checking += 1;
-        if (this.#checking >= 2) lower = Math.sqrt((budget * GPU_AIM) / gpu);
+    // A raise is checked: two settled readings over its line put it back.
+    let takeBack = null;
+    if (lower === null && this.#check !== null && !this.#check.trial && sample !== null) {
+      if (sample.ms > budget * this.#checkLine(ctx, now, taa, holding)) {
+        this.#check = { ...this.#check, strikes: this.#check.strikes + 1 };
+        if (this.#check.strikes >= 2) takeBack = this.#check;
       } else {
-        this.#checking = null;
+        this.#check = null;
       }
+    }
+    if (takeBack !== null) {
+      this.#check = null;
+      this.#overCount = 0;
+      this.#pending = null;
+      if (takeBack.canvas !== null) {
+        this.#canvasFails += 1;
+        this.#failedCanvas = fail(this.#failedCanvas, view.scale, now, this.#canvasFails);
+        if (Math.abs(view.scale - takeBack.canvas) >= 0.01) this.#countedCanvas(takeBack.canvas, now, out);
+      }
+      if (takeBack.taa !== null && taa !== null) {
+        this.#taaFails += 1;
+        this.#failedTaa = fail(this.#failedTaa, taa, now, this.#taaFails);
+        if (Math.abs(taa - takeBack.taa) >= 0.01) this.#moveTaa(takeBack.taa, now, out);
+      }
+      return out;
     }
     const warm = now - this.#readyAt >= RAISE_WARMUP_MS;
     if (lower !== null) {
       this.#overCount = 0;
-      this.#checking = null;
+      const pendingCheck = this.#check;
+      this.#check = null;
+      this.#pending = null;
       const before = { canvas: view.scale, taa };
-      this.#lower(lower, now, view, taa, out);
+      if (pendingCheck?.trial) {
+        // A trial that reads heavy before its verdict: back where it came from.
+        this.#trialFailed(pendingCheck.trial.to, now);
+        if (pendingCheck.canvas !== null && Math.abs(view.scale - pendingCheck.canvas) >= 0.01) {
+          this.#countedCanvas(pendingCheck.canvas, now, out);
+        }
+      } else if (gpuOnly) {
+        this.#lowerAlone(lower.gpu, budget, now, view, taa, ctx, holding, out);
+      } else {
+        this.#lower(lower, budget, now, view, taa, ctx, out);
+      }
       if (byFps && (out.canvas !== null || out.taa !== null)) {
         this.#probe ??= { canvas: before.canvas, taa: before.taa, misses: 0 };
         this.#probe.fps = fps;
         this.#probe.pending = true;
       }
-    } else if (gpu !== null && raiseOk && settled && warm && this.#checking === null) {
-      this.#raiseUntil = null;
-      this.#raise(gpu, budget, now, view, taa, Boolean(mayRaise), out);
-      if (out.canvas !== null || out.taa !== null) this.#checking = 0;
+    } else if (this.#check === null && warm && this.#overCount === 0 && this.#moves.length < MOVE_BUDGET) {
+      if (raiseOk) {
+        const pending = this.#pending;
+        this.#pending = null;
+        const before = { canvas: view.scale, taa };
+        const to = pending === null || !holding ? null : this.#pendingTo(pending, now, view, taa, ctx);
+        if (to !== null) {
+          this.#raiseUntil = null;
+          this.#countedCanvas(to, now, out);
+        } else if (gpu !== null && settled) {
+          this.#raiseUntil = null;
+          this.#raise(gpu, budget, { holding, slow, heading }, now, view, taa, ctx, out);
+        }
+        if ((out.canvas !== null || out.taa !== null) && this.#check === null) {
+          this.#check = {
+            strikes: 0,
+            canvas: out.canvas !== null ? before.canvas : null,
+            taa: out.taa !== null ? before.taa : null,
+            trial: null,
+          };
+        }
+      } else if (gpu !== null && settled && holding) {
+        this.#pending = this.#plan(gpu, budget, now, view, taa, ctx, holding);
+      }
     }
     if (out.canvas !== null) this.#movedAt = sample;
     return out;
@@ -293,143 +535,315 @@ export class TunePolicy {
   #moveCanvas(scale, now, out) {
     out.canvas = scale;
     this.#calibrated = true;
+    this.#pending = null;
+    this.#gpuProbe = null;
     this.#tunedAt = now;
+  }
+
+  // A canvas move that answers no missed frame: it counts toward MOVE_BUDGET.
+  #countedCanvas(scale, now, out) {
+    this.#moves.push(now);
+    this.#moveCanvas(scale, now, out);
   }
 
   #moveTaa(scale, now, out) {
     this.#taaScale = scale;
     out.taa = scale;
     this.#calibrated = true;
+    this.#pending = null;
+    this.#gpuProbe = null;
     this.#tunedAt = now;
   }
 
-  // A scale that went over budget, while it is remembered (FAILED_TTL_MS).
-  static #live(failed, now) {
-    return failed !== null && now - failed.at <= FAILED_TTL_MS ? failed.scale : null;
+  // A trial to `to` failed: the scale counts as failed, and trials pause.
+  #trialFailed(to, now) {
+    this.#trialFails += 1;
+    this.#trialAfter = now + TRIAL_BACKOFF_MS;
+    this.#canvasFailed(to, now);
   }
 
-  static #fail(failed, scale, now) {
-    const live = TunePolicy.#live(failed, now);
-    return { scale: live === null ? scale : Math.min(live, scale), at: now };
+  #canvasFailed(scale, now) {
+    this.#canvasFails += 1;
+    this.#failedCanvas = fail(this.#failedCanvas, scale, now, this.#canvasFails);
   }
 
-  // Not back up to a failed scale: under it by the room between the aim and
-  // the lowering line.
-  static #cap(failed, now, step) {
-    const live = TunePolicy.#live(failed, now);
-    return live === null ? Infinity : onGrid(live * Math.sqrt(GPU_AIM / GPU_OVER), step);
+  // A menu's latest settled reading, if believed: at this TAA scale, recent.
+  #menuReference(now, taa) {
+    const ref = this.#menuRef;
+    return ref !== null && ref.taa === taa && now - ref.at <= MOMENT_WINDOW_MS ? ref : null;
   }
 
-  #lower(factor, now, view, taa, out) {
+  // Play's peak reading that is believed (at this TAA scale, recent): the one
+  // at `pixels` if play was measured there, else the frame play was measured
+  // at last; null if none.
+  #peak(now, taa, pixels) {
+    const believed = this.#playPeaks.filter((p) => p.taa === taa && now - p.at <= MOMENT_WINDOW_MS);
+    const here = believed.find((p) => Math.abs(p.pixels - pixels) <= 1e-6 * pixels);
+    if (here) return here;
+    let latest = null;
+    for (const p of believed) if (latest === null || p.at > latest.at) latest = p;
+    return latest;
+  }
+
+  #ratio() {
+    return this.#learnedRatio ?? this.#seededRatio;
+  }
+
+  // 'known', 'alone' (no play reported, long enough: the menu is the app) or
+  // 'unknown'.
+  #playCost(now, taa) {
+    if (this.#peak(now, taa, 0) !== null || this.#ratio() !== null) return 'known';
+    if (!this.#playSeen && this.#firstAt !== null && now - this.#firstAt >= MENU_ALONE_MS) return 'alone';
+    return 'unknown';
+  }
+
+  // Where a raise holds `context`: play to GPU_AIM; a menu to GPU_MENU_AIM
+  // once play's cost is known and the frame rate holds.
+  #aimOf(context, now, taa, holding) {
+    return context === 'menu' && holding && this.#playCost(now, taa) === 'known' ? GPU_MENU_AIM : GPU_AIM;
+  }
+
+  // Over this share, a settled reading after a raise is a strike.
+  #checkLine(context, now, taa, holding) {
+    return this.#aimOf(context, now, taa, holding) > GPU_AIM ? GPU_OVER : RAISE_CHECK;
+  }
+
+  // A trial is made under and kept within this share: play's aim in play; in
+  // a menu TRIAL_KEEP, TRIAL_FIRST_KEEP while play's cost is unknown.
+  #trialLine(context, now, taa) {
+    if (context === 'play') return GPU_AIM;
+    return this.#playCost(now, taa) === 'unknown' ? TRIAL_FIRST_KEEP : TRIAL_KEEP;
+  }
+
+  // Missed frames: down to where the cost model puts the GPU at the aim (by
+  // `lowering.factor` without a GPU figure), the levers in order.
+  #lower(lowering, budget, now, view, taa, context, out) {
+    const aim = budget * GPU_AIM;
+    const factor = (share) => (lowering.gpu !== undefined ? Math.sqrt(room(aim, lowering.gpu, share)) : lowering.factor);
+    const canvasFactor = lowering.gpu !== undefined ? factor(this.#fixedShare(lowering.gpu, now, taa, context)) : lowering.factor;
     const scale = view.scale;
     if (has(view.taaScale) && taa !== null) {
       // A canvas above native comes back down to native first.
       if (scale > 1 + 1e-3) {
-        const target = Math.max(this.#stepped(scale, scale * factor, view.step), 1);
+        const target = Math.max(this.#stepped(scale, scale * canvasFactor, view.step), 1);
         if (scale - target >= 0.01) {
-          this.#failedCanvas = TunePolicy.#fail(this.#failedCanvas, scale, now);
+          this.#canvasFailed(scale, now);
           this.#moveCanvas(target, now, out);
           return;
         }
       }
       // Then TAA's own render scale, down to its floor.
       if (taa > TAA_MIN_SCALE + 1e-3) {
-        const target = Math.min(Math.max(this.#stepped(taa, taa * factor, view.step), TAA_MIN_SCALE), view.taaScale);
+        const target = Math.min(Math.max(this.#stepped(taa, taa * factor(RAISE_FIXED_SHARE), view.step), TAA_MIN_SCALE), view.taaScale);
         if (taa - target >= 0.01) {
-          this.#failedTaa = TunePolicy.#fail(this.#failedTaa, taa, now);
+          this.#taaFails += 1;
+          this.#failedTaa = fail(this.#failedTaa, taa, now, this.#taaFails);
           this.#moveTaa(target, now, out);
           return;
         }
       }
       // TAA already at its floor: the canvas, below native.
     }
-    const target = Math.min(Math.max(this.#stepped(scale, scale * factor, view.step), view.minScale), view.tuneCeiling);
+    const target = Math.min(Math.max(this.#stepped(scale, scale * canvasFactor, view.step), view.minScale), view.tuneCeiling);
     if (scale - target >= 0.01) {
-      this.#failedCanvas = TunePolicy.#fail(this.#failedCanvas, scale, now);
+      this.#canvasFailed(scale, now);
       this.#moveCanvas(target, now, out);
     }
   }
 
-  #raiseTo(current, gpu, aim, share, step) {
-    const room = Math.max((aim / gpu - share) / (1 - share), 0);
-    return this.#stepped(current, current * Math.sqrt(room), step);
+  // The GPU time alone: a canvas above native toward native, by the cost
+  // model, watched by a probe.
+  #lowerAlone(gpu, budget, now, view, taa, context, holding, out) {
+    const scale = view.scale;
+    const aim = budget * this.#aimOf(context, now, taa, holding);
+    const share = this.#fixedShare(gpu, now, taa, context);
+    const target = Math.max(this.#stepped(scale, scale * Math.sqrt(room(aim, gpu, share)), view.step), 1);
+    if (scale - target < 0.01) return;
+    const failed = this.#failedCanvas;
+    this.#canvasFailed(scale, now);
+    this.#countedCanvas(target, now, out);
+    this.#gpuProbe = { from: scale, context, pixels: view.nativePixels * scale * scale, before: gpu, failed };
   }
 
-  #raise(gpu, budget, now, view, taa, quiet, out) {
-    const aim = budget * GPU_AIM;
-    if (!(gpu > 0 && gpu < aim)) return;
+  // How many times the pixels a frame has now it may have: the reading now
+  // within `limit` of the budget; a menu's believed reading within its aim;
+  // play's peaks (or, from a menu, play's ratio) within GPU_AIM. The canvas
+  // lever (`learned`) predicts with a measured pair's share where there is
+  // one; TAA's with RAISE_FIXED_SHARE.
+  #roomFor(gpu, budget, now, view, taa, context, limit, learned, holding) {
+    const share = (ms, each) => (learned ? this.#fixedShare(ms, now, taa, each) : RAISE_FIXED_SHARE);
+    const pixels = view.nativePixels * view.scale * view.scale;
+    let fit = room(budget * limit, gpu, share(gpu, context));
+    if (context === 'play') {
+      const m = this.#menuReference(now, taa);
+      if (m !== null) {
+        const aim = budget * this.#aimOf('menu', now, taa, holding);
+        fit = Math.min(fit, (room(aim, m.ms, share(m.ms, 'menu')) * m.pixels) / pixels);
+      }
+    }
+    // Play's peaks: within the limit when play is the context watched, else
+    // within play's aim.
+    const aim = budget * (context === 'play' ? limit : GPU_AIM);
+    const peak = this.#peak(now, taa, pixels);
+    const ratio = this.#ratio();
+    if (peak !== null) fit = Math.min(fit, (room(aim, peak.ms, share(peak.ms, 'play')) * peak.pixels) / pixels);
+    else if (context === 'menu' && ratio !== null) fit = Math.min(fit, room(aim, gpu * ratio, share(gpu, context)));
+    return fit;
+  }
+
+  // The canvas raise the figures allow now, if one is worth a resize; else
+  // null.
+  #canvasRaise(gpu, budget, now, view, taa, context, holding) {
+    const limit = this.#aimOf(context, now, taa, holding);
+    if (!(gpu > 0 && gpu < budget * limit)) return null;
+    const scale = view.scale;
+    const fit = scale * Math.sqrt(this.#roomFor(gpu, budget, now, view, taa, context, limit, true, holding));
+    const target = Math.min(
+      this.#stepped(scale, fit, view.step),
+      view.tuneCeiling,
+      cap(this.#failedCanvas, now, view.step),
+    );
+    const gain = Math.min(scale * RAISE_MIN_GAIN, 2 * view.step);
+    return target - scale >= gain - 1e-9 ? target : null;
+  }
+
+  #raise(gpu, budget, { holding, slow, heading }, now, view, taa, context, out) {
     if (has(view.taaScale) && taa !== null && taa < view.taaScale - 1e-3) {
-      // TAA's own lever first, back toward the mode's scale; the canvas only
-      // with it back.
+      // TAA's own lever first, back toward the mode's scale, held to every
+      // context's cost as the canvas is; the canvas only with it back.
+      const limit = this.#aimOf(context, now, taa, holding);
+      if (!(gpu > 0 && gpu < budget * limit)) return;
+      const fit = this.#roomFor(gpu, budget, now, view, taa, context, limit, false, holding);
       const target = Math.min(
-        this.#raiseTo(taa, gpu, aim, RAISE_FIXED_SHARE, view.step),
+        this.#stepped(taa, taa * Math.sqrt(fit), view.step),
         view.taaScale,
-        TunePolicy.#cap(this.#failedTaa, now, view.step),
+        cap(this.#failedTaa, now, view.step),
       );
       if (target - taa >= 0.01) this.#moveTaa(target, now, out);
       return;
     }
+    const target = this.#canvasRaise(gpu, budget, now, view, taa, context, holding);
+    if (target !== null) {
+      this.#countedCanvas(target, now, out);
+      return;
+    }
+    // A trial: one step, watched.
+    const mayTry = this.#trials < TRIAL_MAX && (this.#trialFails === 0 || slow);
+    const line = budget * this.#trialLine(context, now, taa);
+    const due = this.#trialAfter === null || now >= this.#trialAfter;
+    if (!(holding && mayTry && due && gpu > 0 && gpu < line && (heading === null || heading < line))) return;
     const scale = view.scale;
-    const share = this.#fixedShare(gpu, now, taa, quiet);
-    // At a good moment, room for the dearer moments too.
-    const roomAim = quiet ? aim / this.#busyRatio(now, taa) : aim;
-    const target = Math.min(
-      this.#raiseTo(scale, gpu, roomAim, share, view.step),
-      view.tuneCeiling,
-      TunePolicy.#cap(this.#failedCanvas, now, view.step),
-    );
     const gain = Math.min(scale * RAISE_MIN_GAIN, 2 * view.step);
-    if (target - scale >= gain - 1e-9) this.#moveCanvas(target, now, out);
+    const to = Math.min(onGrid(scale + gain, view.step), view.tuneCeiling, cap(this.#failedCanvas, now, view.step));
+    if (to - scale < gain - 1e-9) return;
+    const fit = scale * Math.sqrt(this.#roomFor(gpu, budget, now, view, taa, context, GPU_OVER, true, holding));
+    if (to <= fit + 1e-9) {
+      this.#trials += 1;
+      this.#countedCanvas(to, now, out);
+      this.#check = { strikes: 0, canvas: scale, taa: null, trial: { to, at: now, heading: null } };
+    }
   }
 
-  // The first settled measurement after a canvas move, with the (settled)
-  // one at the move: the pair #fixedShare reads, if only the pixels changed
-  // and not too long after.
-  #learn(sample) {
+  // Not a good moment: the raise a settled reading allows, kept for the next
+  // good moment (canvas only).
+  #plan(gpu, budget, now, view, taa, context, holding) {
+    if (has(view.taaScale) && taa !== null && taa < view.taaScale - 1e-3) return null;
+    const to = this.#canvasRaise(gpu, budget, now, view, taa, context, holding);
+    if (to === null) return null;
+    const menu = context === 'menu' || this.#menuReference(now, taa) !== null;
+    const play = context === 'play' || this.#playCost(now, taa) === 'known';
+    return { from: view.scale, to, taa, at: now, menu, play };
+  }
+
+  // A kept raise, if it still holds at this good moment; else null.
+  #pendingTo(pending, now, view, taa, context) {
+    const covers = context === 'menu' ? pending.menu : pending.play;
+    const to = Math.min(pending.to, view.tuneCeiling, cap(this.#failedCanvas, now, view.step));
+    const holds =
+      covers &&
+      now - pending.at <= PENDING_TTL_MS &&
+      Math.abs(view.scale - pending.from) < 1e-9 &&
+      pending.taa === taa &&
+      to - view.scale >= 0.01;
+    return holds ? to : null;
+  }
+
+  // A reading: against the fastest settled one of the same frame, whether the
+  // GPU is in a slow power state (returned). A settled one (`sample`): a
+  // menu's latest, play's peak of its frame, the fastest of its frame, play's
+  // ratio to a menu, and with the one at the last canvas move, the pair
+  // #fixedShare reads.
+  #observe(reading, sample, now) {
+    let slow = false;
+    if (reading) {
+      this.#fastest = this.#fastest.filter((f) => now - f.at <= MOMENT_WINDOW_MS);
+      const fastest = this.#fastest.find((f) => sameFrame(f, reading));
+      if (fastest) {
+        const ratio = reading.ms / fastest.ms;
+        slow = ratio >= FLIP_MIN && ratio <= FLIP_MAX;
+      }
+    }
+    // A context teaches its cost once it has run CONTEXT_SETTLE_MS (the
+    // stats' smoothing still carries the other context's before).
+    const teaches = this.#contextSince !== null && now - this.#contextSince.at >= CONTEXT_SETTLE_MS;
+    if (sample && teaches) {
+      if (sample.context === 'menu') {
+        this.#menuRef = sample;
+      } else {
+        this.#playPeaks = this.#playPeaks.filter((p) => now - p.at <= MOMENT_WINDOW_MS);
+        const index = this.#playPeaks.findIndex((p) => sameFrame(p, sample));
+        if (index < 0) this.#playPeaks.push(sample);
+        else if (sample.ms >= this.#playPeaks[index].ms) this.#playPeaks[index] = sample;
+      }
+      this.#learnRatio(now, sample.taa);
+    }
     if (sample) {
-      if (sample.quiet) this.#quietRef = sample;
-      else this.#busyRef = sample;
+      const index = this.#fastest.findIndex((f) => sameFrame(f, sample));
+      if (index < 0) this.#fastest.push(sample);
+      else if (sample.ms < this.#fastest[index].ms) this.#fastest[index] = sample;
     }
     const before = this.#movedAt;
-    if (!before || !sample) return;
-    this.#movedAt = null;
-    const spread = Math.abs(sample.pixels - before.pixels);
-    if (
-      sample.at - before.at <= LEARN_WINDOW_MS &&
-      before.taa === sample.taa &&
-      before.quiet === sample.quiet &&
-      spread >= LEARN_MIN_SPREAD * Math.max(sample.pixels, before.pixels)
-    ) {
-      this.#pair = [before, sample];
+    if (before && sample) {
+      this.#movedAt = null;
+      const spread = Math.abs(sample.pixels - before.pixels);
+      if (
+        sample.at - before.at <= LEARN_WINDOW_MS &&
+        before.taa === sample.taa &&
+        before.context === sample.context &&
+        spread >= LEARN_MIN_SPREAD * Math.max(sample.pixels, before.pixels)
+      ) {
+        this.#pair = [before, sample];
+      }
     }
+    return slow;
   }
 
-  // The share of `gpu` that does not depend on the pixel count: from a
-  // recent measured pair at this TAA scale and this kind of moment, else
+  // Play's peak (at the menu's pixels, else the latest frame's) over the
+  // menu's latest, carried to the same pixels with RAISE_FIXED_SHARE, at the
+  // same TAA scale.
+  #learnRatio(now, taa) {
+    const menu = this.#menuReference(now, taa);
+    if (menu === null) return;
+    const p = this.#peak(now, taa, menu.pixels);
+    if (p === null) return;
+    const share = RAISE_FIXED_SHARE;
+    const ratio = p.ms / (menu.ms * (share + ((1 - share) * p.pixels) / menu.pixels));
+    if (Number.isFinite(ratio)) this.#learnedRatio = Math.min(Math.max(ratio, PLAY_RATIO_MIN), PLAY_RATIO_MAX);
+  }
+
+  // The share of `gpu` that does not grow with the pixel count: from a recent
+  // measured pair at this TAA scale and in this context, else
   // RAISE_FIXED_SHARE.
-  #fixedShare(gpu, now, taa, quiet) {
+  #fixedShare(gpu, now, taa, context) {
     if (this.#pair) {
       const [a, b] = this.#pair;
       const perPixel = (b.ms - a.ms) / (b.pixels - a.pixels);
-      if (b.taa === taa && b.quiet === quiet && now - b.at <= LEARN_WINDOW_MS && Number.isFinite(perPixel) && perPixel > 0) {
+      if (b.taa === taa && b.context === context && now - b.at <= LEARN_WINDOW_MS && Number.isFinite(perPixel) && perPixel > 0) {
         const fixed = b.ms - perPixel * b.pixels;
         return Math.min(Math.max(fixed / gpu, 0), LEARN_MAX_SHARE);
       }
     }
     return RAISE_FIXED_SHARE;
-  }
-
-  // How much dearer the other moments (play) are than the good ones (a menu)
-  // at the same pixels: the latest settled reading of each, at this TAA
-  // scale, recent; the quiet one carried to the busy one's pixels with
-  // RAISE_FIXED_SHARE. 1 when unknown or cheaper.
-  #busyRatio(now, taa) {
-    const q = this.#quietRef;
-    const b = this.#busyRef;
-    if (!q || !b || q.taa !== taa || b.taa !== taa) return 1;
-    if (now - q.at > MOMENT_WINDOW_MS || now - b.at > MOMENT_WINDOW_MS) return 1;
-    const quietThere = q.ms * (RAISE_FIXED_SHARE + ((1 - RAISE_FIXED_SHARE) * b.pixels) / q.pixels);
-    return Math.min(Math.max(b.ms / quietThere, 1), MOMENT_MAX_RATIO);
   }
 
   #judgeStruggle(gpu, fps, budget, view, taa) {
@@ -451,20 +865,25 @@ export class TunePolicy {
     return { gpuMs: gpu, fps, budget };
   }
 
+  // "Slow" needs frames missed at the user's scale (or the GPU over the whole
+  // budget): a high GPU reading with the frame rate held may be a slow power
+  // state.
   #advise(gpu, fps, budget, view, mayRaise) {
     if (this.#advised) return null;
     const scale = view.scale;
+    const target = 1000 / budget;
+    const missed = !this.#rateCapped && fps !== null && fps < target * FPS_MISS_SHARE;
     let kind = null;
     let factor = 1;
     if (gpu !== null) {
       factor = Math.sqrt((budget * GPU_AIM) / gpu);
-      if (gpu > budget * GPU_OVER) kind = 'slow';
+      if (gpu > budget || (missed && gpu > budget * GPU_AIM)) kind = 'slow';
       else if (mayRaise && gpu < budget * GPU_UNDER && Math.min(scale * factor, view.ceiling) >= scale + ADVICE_GAP) {
         kind = 'sharper';
       }
-    } else if (!this.#rateCapped && fps !== null && fps < (1000 / budget) * NO_TIMING_FPS_SHARE) {
+    } else if (!this.#rateCapped && fps !== null && fps < target * NO_TIMING_FPS_SHARE) {
       kind = 'slow';
-      factor = NO_TIMING_FPS_SHARE;
+      factor = NO_TIMING_FACTOR;
     }
     if (kind === null) {
       this.#advice = null;
@@ -485,6 +904,55 @@ const pct = (scale) => Math.round(scale * 100);
 // `aa-compile-done` arrives (an older worker).
 const COMPILE_WAIT_MS = 30_000;
 
+// Play's cost relative to a menu's, kept across sessions (the app's storage
+// prefix + `tune_play`, + `:<scene>` with a scene key), is believed this long.
+export const PLAY_RATIO_TTL_MS = 30 * 24 * 3600 * 1000;
+
+// The input that makes a moment busy (with no `mayRaise` from the app), and
+// what is held down until it is let go.
+const INPUT_EVENTS = ['keydown', 'keyup', 'pointerdown', 'pointerup', 'pointercancel', 'pointermove', 'wheel', 'touchstart', 'touchend', 'touchcancel'];
+
+// A gamepad in use now: a button down or a stick off centre. Never throws (a
+// frame without the gamepad permission refuses getGamepads).
+function gamepadActive() {
+  try {
+    for (const pad of globalThis.navigator?.getGamepads?.() ?? []) {
+      if (pad && (pad.buttons.some((b) => b.pressed) || pad.axes.some((a) => Math.abs(a) > 0.3))) return true;
+    }
+  } catch {}
+  return false;
+}
+
+function storage(kind) {
+  try {
+    return globalThis[kind] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// The banner is shown at most once a session (this tab), per page and per
+// kind: a 'slow' one does not keep a later 'struggling' one away.
+const bannerKey = (kind) => `awsm-renderer-kit:tune-banner:${globalThis.location?.pathname ?? ''}:${kind}`;
+function bannerShownThisSession(kind) {
+  try {
+    return storage('sessionStorage')?.getItem(bannerKey(kind)) === '1';
+  } catch {
+    return false;
+  }
+}
+function markBannerShown(kind) {
+  try {
+    storage('sessionStorage')?.setItem(bannerKey(kind), '1');
+  } catch {}
+}
+
+// A stored play ratio ("1.300,<epoch ms>"), if recent; else null.
+export function parsePlayRatio(value, nowEpoch) {
+  const [ratio, at] = String(value ?? '').split(',').map(Number);
+  return Number.isFinite(ratio) && Number.isFinite(at) && nowEpoch - at <= PLAY_RATIO_TTL_MS ? ratio : null;
+}
+
 // The auto-tuner on the page's Settings (settings.js). It attaches itself:
 // the Settings tell it about window resizes, slider moves, mode changes (and
 // when the new mode's pipelines are compiled), a new display density and the
@@ -495,9 +963,17 @@ const COMPILE_WAIT_MS = 30_000;
 //   log           a line for the console (default: console.info with [tune])
 //   onAdvice      ({ kind: 'slow' | 'sharper', scale, suggested }): a user's
 //                 resolution looks well off; offer settings.useAuto(). Once
-//                 per choice.
+//                 per choice. Without it, 'slow' shows the kit's banner.
 //   onStruggling  ({ gpuMs, fps, budget }): still too slow with every lever
-//                 at its floor. Once.
+//                 at its floor. Once. Without it, the kit's banner says so.
+//   banner        the kit's banner (tune-banner.js, loaded when first shown)
+//                 when a hook above is missing: false for none; { container,
+//                 ...TUNE_BANNER_UI words } to place and word it; or your own
+//                 { show(kind, detail) } (kind 'slow' with the advice,
+//                 'struggling' with the figures). Only at a good moment with
+//                 no input for INPUT_IDLE_MS; once a session per kind.
+//   scene         a key for what play costs relative to a menu, kept across
+//                 sessions (default: one per app); setScene() changes it
 export class Tuner {
   #settings;
   #post;
@@ -507,13 +983,23 @@ export class Tuner {
   #now;
   #policy = new TunePolicy();
   #compilingUntil = null;
+  #lastInput = -Infinity;
+  #held = new Set(); // keys, pointers and touches down
+  #bannerOptions;
+  #banner = null;
+  #bannerQueued = null; // { kind, detail } until a good moment
+  #bannerShown = new Set(); // kinds shown on this page (without sessionStorage, still once)
+  #scene;
+  #storedRatio = null;
 
   constructor({
     settings,
     post,
     log = (line) => console.info(`[tune] ${line}`),
-    onAdvice = () => {},
-    onStruggling = () => {},
+    onAdvice = null,
+    onStruggling = null,
+    banner = {},
+    scene = '',
     now = () => performance.now(),
   }) {
     this.#settings = settings;
@@ -521,9 +1007,29 @@ export class Tuner {
     this.#log = log;
     this.#onAdvice = onAdvice;
     this.#onStruggling = onStruggling;
+    this.#bannerOptions = banner;
+    this.#scene = scene;
     this.#now = now;
     settings.attachTuner(this);
-    globalThis.document?.addEventListener('visibilitychange', () => this.#policy.restart(this.#now()));
+    globalThis.document?.addEventListener('visibilitychange', () => {
+      this.#held.clear();
+      this.#policy.restart(this.#now());
+    });
+    const input = (event) => {
+      this.#lastInput = this.#now();
+      const type = event?.type ?? '';
+      if (type === 'keydown') this.#held.add(`k${event.code ?? event.key}`);
+      else if (type === 'keyup') this.#held.delete(`k${event.code ?? event.key}`);
+      else if (type === 'pointerdown') this.#held.add(`p${event.pointerId}`);
+      else if (type === 'pointerup' || type === 'pointercancel') this.#held.delete(`p${event.pointerId}`);
+      else if (type === 'touchstart') for (const t of event.changedTouches ?? []) this.#held.add(`t${t.identifier}`);
+      else if (type === 'touchend' || type === 'touchcancel') for (const t of event.changedTouches ?? []) this.#held.delete(`t${t.identifier}`);
+    };
+    for (const type of INPUT_EVENTS) {
+      globalThis.addEventListener?.(type, input, { capture: true, passive: true });
+    }
+    globalThis.addEventListener?.('blur', () => this.#held.clear());
+    this.#seed();
   }
 
   // The scene is on screen: after start-up and after every reload.
@@ -532,25 +1038,42 @@ export class Tuner {
   }
 
   // A stats report (the whole `stats` message, or `stats.lastReport()`).
-  // `mayRaise`: a good moment for a canvas resize (between rounds, a menu;
-  // default true, for an app without such moments). The Settings being open
-  // counts as one.
-  report(report, mayRaise = true) {
+  //   mayRaise  a good moment for a canvas resize (a menu, between rounds, a
+  //             countdown, a pause). Not given: when there has been no input
+  //             for INPUT_IDLE_MS and nothing is held down (0.1.9; it was
+  //             always). The Settings being open counts as one.
+  //   context   'menu' or 'play' (0.1.9): what the frames show. Not given:
+  //             a good moment the app named is a menu and the rest play (as
+  //             in 0.1.8); with no mayRaise either, play.
+  report(report, mayRaise, context) {
     const summary = report?.summary;
     if (report?.status || !summary) return; // starting… / warming up…
     if (globalThis.document?.hidden) return;
     if (this.#compilingUntil !== null && this.#now() < this.#compilingUntil) return;
-    const may = mayRaise || this.#settings.isOpen();
-    const out = this.#policy.report(this.#now(), summary, this.#settings.tuneView(), may);
-    this.#apply(out);
+    const named = mayRaise !== undefined && mayRaise !== null;
+    const idle = this.#idle();
+    const open = this.#settings.isOpen();
+    const may = (named ? Boolean(mayRaise) : idle) || open;
+    const ctx = context ?? (named ? contextOf(may) : 'play');
+    const out = this.#policy.report(this.#now(), summary, this.#settings.tuneView(), may, ctx);
+    this.#apply(out, may && (idle || open));
+    this.#persist();
   }
 
   // The app changed what a frame costs (switched to lighter graphics,
   // loaded another kind of scene): tune afresh from the default, TAA back at
   // the mode's own scale.
   costChanged() {
+    this.#bannerQueued = null;
     this.#restartFromDefault(this.#policy.costChanged(this.#now()));
+    this.#seed();
     this.#log('cost changed: tuning afresh');
+  }
+
+  // Another kind of scene whose play cost is kept apart (a key of the app's).
+  setScene(scene) {
+    this.#scene = scene ?? '';
+    this.#seed();
   }
 
   // From the Settings (and for an app that needs them itself).
@@ -559,11 +1082,13 @@ export class Tuner {
   }
 
   userChose() {
+    this.#bannerQueued = null;
     this.#policy.userChose(this.#now());
   }
 
   // A mode was picked: reports wait for its pipelines (compiled()).
   modeChanged() {
+    this.#bannerQueued = null;
     this.#policy.modeChanged(this.#now());
     // The worker builds the new mode at its own render scale.
     this.#settings.clearAutoScale();
@@ -578,8 +1103,32 @@ export class Tuner {
 
   // The Auto button (Settings.useAuto() has gone back to the default).
   recalibrate() {
+    this.#bannerQueued = null;
     this.#restartFromDefault(this.#policy.recalibrate(this.#now()));
     this.#log('Auto: tuning from scratch');
+  }
+
+  // Shows the banner now: kind 'struggling' (detail: the figures) or 'slow'
+  // (detail: the advice). Once a session per kind; nothing with banner:
+  // false. The Tuner calls it itself for a missing hook; an app's own may too.
+  showBanner(kind, detail) {
+    const options = this.#bannerOptions;
+    if (options === false || options === null || this.#bannerShown.has(kind) || bannerShownThisSession(kind)) return;
+    this.#bannerShown.add(kind);
+    markBannerShown(kind);
+    this.#log(`banner: ${kind}`);
+    if (typeof options.show === 'function') {
+      options.show(kind, detail);
+      return;
+    }
+    if (!globalThis.document) return;
+    // Loaded when first needed: a page whose copy lacks the file still tunes.
+    import('./tune-banner.js')
+      .then(({ TuneBanner }) => {
+        this.#banner ??= new TuneBanner({ settings: this.#settings, ...options });
+        this.#banner.show(kind, detail);
+      })
+      .catch((error) => this.#log(`banner: not shown (${error?.message ?? error})`));
   }
 
   #restartFromDefault(resetTaa) {
@@ -588,7 +1137,40 @@ export class Tuner {
     if (resetTaa && own !== null) this.#post({ type: 'taa-scale', scale: own });
   }
 
-  #apply(out) {
+  // No input for INPUT_IDLE_MS and nothing held (a gamepad in use counts as
+  // input now).
+  #idle() {
+    if (gamepadActive()) this.#lastInput = this.#now();
+    return this.#held.size === 0 && this.#now() - this.#lastInput >= INPUT_IDLE_MS;
+  }
+
+  #ratioKey() {
+    const prefix = this.#settings.prefix?.() ?? '';
+    return `${prefix}tune_play${this.#scene ? `:${this.#scene}` : ''}`;
+  }
+
+  // The stored play ratio for this scene, into the policy.
+  #seed() {
+    let stored = null;
+    try {
+      stored = storage('localStorage')?.getItem(this.#ratioKey()) ?? null;
+    } catch {}
+    this.#storedRatio = parsePlayRatio(stored, Date.now());
+    this.#policy.seedPlayRatio(this.#storedRatio);
+  }
+
+  // A learned play ratio that differs from the stored one by 2% or more:
+  // stored (it replaces an older measurement).
+  #persist() {
+    const ratio = this.#policy.playRatio();
+    if (ratio === null || (this.#storedRatio !== null && Math.abs(ratio - this.#storedRatio) < 0.02 * this.#storedRatio)) return;
+    this.#storedRatio = ratio;
+    try {
+      storage('localStorage')?.setItem(this.#ratioKey(), `${ratio.toFixed(3)},${Date.now()}`);
+    } catch {}
+  }
+
+  #apply(out, quiet) {
     if (out.canvas !== null) {
       const applied = this.#settings.setAutoScale(out.canvas);
       if (applied !== null) this.#log(`auto-tune: resolution ${pct(applied)}%`);
@@ -602,7 +1184,8 @@ export class Tuner {
       this.#log(
         `advice: the chosen resolution ${pct(scale)}% looks ${kind === 'slow' ? 'too heavy' : 'low'} (about ${pct(suggested)}% fits)`,
       );
-      this.#onAdvice(out.advice);
+      if (this.#onAdvice) this.#onAdvice(out.advice);
+      else if (kind === 'slow') this.#bannerQueued ??= { kind: 'slow', detail: out.advice };
     }
     if (out.struggling) {
       const { gpuMs, fps, budget } = out.struggling;
@@ -610,7 +1193,14 @@ export class Tuner {
         `struggling: every lever at its floor, still over budget (GPU ${gpuMs === null ? 'n/a' : `${gpuMs.toFixed(1)} ms`}, ` +
           `${fps === null ? 'n/a' : fps.toFixed(0)} fps, budget ${budget.toFixed(1)} ms)`,
       );
-      this.#onStruggling(out.struggling);
+      if (this.#onStruggling) this.#onStruggling(out.struggling);
+      else this.#bannerQueued = { kind: 'struggling', detail: out.struggling };
+    }
+    // At a good moment with no input, not over the action.
+    if (this.#bannerQueued && quiet) {
+      const { kind, detail } = this.#bannerQueued;
+      this.#bannerQueued = null;
+      this.showBanner(kind, detail);
     }
   }
 }

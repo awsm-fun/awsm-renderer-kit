@@ -22,6 +22,12 @@ test('sequences match the fixture', () => {
       if (step.do === 'ready') policy.ready(step.now);
       else if (step.do === 'resized') policy.resized(step.now);
       else if (step.do === 'userChose') policy.userChose(step.now);
+      else if (step.do === 'seedPlayRatio') policy.seedPlayRatio(step.ratio);
+      else if (step.do === 'playRatio') {
+        const got = policy.playRatio();
+        if (step.expect === null) assert.equal(got, null, `${at} play ratio`);
+        else close(Math.round(got * 1e6) / 1e6, step.expect, `${at} play ratio`);
+      }
       else if (step.do === 'modeChanged') {
         policy.modeChanged(step.now);
         Object.assign(view, step.view ?? {});
@@ -33,7 +39,7 @@ test('sequences match the fixture', () => {
         Object.assign(view, step.view ?? {});
       } else if (step.do === 'report') {
         Object.assign(view, step.view ?? {});
-        const out = policy.report(step.now, step.summary, view, Boolean(step.mayRaise));
+        const out = policy.report(step.now, step.summary, view, Boolean(step.mayRaise), step.context ?? null);
         const expect = step.expect ?? {};
         same(out.canvas, expect.canvas, `${at} canvas`);
         same(out.taa, expect.taa, `${at} taa`);
@@ -251,4 +257,187 @@ test('costChanged(): TAA back at the mode\'s own scale, the default canvas, a fr
   tuner.costChanged();
   assert.deepEqual(posted.at(-1), { type: 'taa-scale', scale: 0.67 });
   assert.equal(settings.cleared, 1);
+});
+
+// 0.1.9: with no mayRaise, a good moment is no input for INPUT_IDLE_MS; the
+// reports are play's.
+test('no mayRaise: raises only after INPUT_IDLE_MS without input', () => {
+  const listeners = [];
+  globalThis.addEventListener = (type, fn) => listeners.push(fn);
+  try {
+    const settings = fakeSettings({ scale: 0.6, taaScale: null });
+    const { tuner, setNow } = makeTuner(settings);
+    const report = (t) => {
+      setNow(t);
+      tuner.report({ summary: { gpuMs: 6 + t / 1e6, fps: 60, refreshMs: 16.67 } });
+    };
+    report(9_000);
+    for (const fn of listeners) fn(); // a key, at 9 s
+    report(10_000);
+    report(11_000);
+    assert.equal(settings.scale, 0.6, 'input 1–2 s ago: held');
+    report(12_500);
+    assert.ok(settings.scale > 0.6, `idle 3.5 s: raised to ${settings.scale}`);
+  } finally {
+    delete globalThis.addEventListener;
+  }
+});
+
+function bannerTuner(options) {
+  const shown = [];
+  const settings = fakeSettings({ taaScale: null });
+  let now = 0;
+  const tuner = new Tuner({
+    settings,
+    post: () => {},
+    log: () => {},
+    banner: { show: (kind, detail) => shown.push({ kind, detail }) },
+    now: () => now,
+    ...options,
+  });
+  tuner.ready();
+  const feed = (count, mayRaise) => {
+    for (let i = 0; i < count; i++) {
+      now = Math.max(now + 1000, 10_000);
+      tuner.report({ summary: { gpuMs: 25 * (i % 2 ? 1.001 : 0.999), fps: 40, refreshMs: 16.67 } }, mayRaise);
+    }
+  };
+  return { shown, feed };
+}
+
+test('banner: out of levers with no onStruggling, shown at the next good moment, once', () => {
+  const { shown, feed } = bannerTuner();
+  feed(20, false);
+  assert.equal(shown.length, 0, 'not mid-action');
+  feed(1, true);
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].kind, 'struggling');
+  feed(20, true);
+  assert.equal(shown.length, 1, 'once');
+});
+
+test('banner: an app that handles onStruggling gets no banner (no two messages)', () => {
+  const fired = [];
+  const { shown, feed } = bannerTuner({ onStruggling: (f) => fired.push(f) });
+  feed(20, true);
+  assert.equal(fired.length, 1);
+  assert.equal(shown.length, 0);
+});
+
+test('banner: false turns it off', () => {
+  const { feed } = bannerTuner({ banner: false });
+  feed(20, true); // nothing to show, nothing thrown
+});
+
+test('banner: a user resolution too heavy, no onAdvice: the slow banner offers Auto', () => {
+  const shown = [];
+  const settings = fakeSettings({ user: true, scale: 0.9, taaScale: null });
+  let now = 0;
+  const tuner = new Tuner({ settings, post: () => {}, log: () => {}, banner: { show: (kind, detail) => shown.push({ kind, detail }) }, now: () => now });
+  tuner.ready();
+  for (let i = 0; i < 6; i++) {
+    now = 10_000 + i * 1000;
+    tuner.report({ summary: { gpuMs: 20 * (i % 2 ? 1.001 : 0.999), fps: 50, refreshMs: 16.67 } }, true);
+  }
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].kind, 'slow');
+  assert.ok(shown[0].detail.suggested < 0.9);
+});
+
+test('banner text: the percentages filled in', async () => {
+  const { bannerText, TUNE_BANNER_UI } = await import('../tune-banner.js');
+  assert.equal(
+    bannerText(TUNE_BANNER_UI, 'slow', { scale: 1.4, suggested: 1.1 }),
+    'Your resolution (140%) is too heavy for a steady 60 fps here; about 110% fits.',
+  );
+  assert.equal(bannerText(TUNE_BANNER_UI, 'struggling', {}), TUNE_BANNER_UI.strugglingText);
+});
+
+// ── 0.1.9 review fixes, in the adapter ─────────────────────────────────────
+
+test('a queued slow banner is dropped when the user presses Auto (or picks a scale or mode)', () => {
+  const shown = [];
+  const settings = fakeSettings({ user: true, scale: 1.4, taaScale: null });
+  let now = 0;
+  const tuner = new Tuner({ settings, post: () => {}, log: () => {}, now: () => now, banner: { show: (kind) => shown.push(kind) } });
+  tuner.ready();
+  for (let i = 0; i < 8; i++) {
+    now = 10_000 + i * 1000;
+    tuner.report({ summary: { gpuMs: 20 * (i % 2 ? 1.001 : 0.999), fps: 50, refreshMs: 16.67 } }, false); // advice, queued mid-play
+  }
+  settings.user = false;
+  tuner.recalibrate();
+  now = 30_000;
+  tuner.report({ summary: { gpuMs: 8, fps: 60, refreshMs: 16.67 } }, true);
+  assert.deepEqual(shown, []);
+});
+
+test('banner: once per kind (a slow one does not keep a later struggling one away)', () => {
+  const shown = [];
+  const settings = fakeSettings({ taaScale: null });
+  const tuner = new Tuner({ settings, post: () => {}, log: () => {}, now: () => 0, banner: { show: (kind) => shown.push(kind) } });
+  tuner.showBanner('slow', { scale: 1.4, suggested: 1.1 });
+  tuner.showBanner('slow', { scale: 1.4, suggested: 1.1 });
+  tuner.showBanner('struggling', {});
+  assert.deepEqual(shown, ['slow', 'struggling']);
+});
+
+test('banner: not while there is input, even at a good moment the app named', () => {
+  const listeners = [];
+  globalThis.addEventListener = (type, fn) => listeners.push([type, fn]);
+  try {
+    const shown = [];
+    const settings = fakeSettings({ taaScale: null });
+    let now = 0;
+    const tuner = new Tuner({ settings, post: () => {}, log: () => {}, now: () => now, banner: { show: (kind) => shown.push(kind) } });
+    tuner.ready();
+    const key = (type) => listeners.filter(([t]) => t === type).forEach(([, fn]) => fn({ type, code: 'KeyW' }));
+    key('keydown'); // held from now on
+    for (let i = 0; i < 20; i++) {
+      now = 10_000 + i * 1000;
+      tuner.report({ summary: { gpuMs: 25 * (i % 2 ? 1.001 : 0.999), fps: 40, refreshMs: 16.67 } }, true);
+    }
+    assert.deepEqual(shown, [], 'a key held: busy, however long ago it went down');
+    now = 40_000;
+    key('keyup');
+    tuner.report({ summary: { gpuMs: 25, fps: 40, refreshMs: 16.67 } }, true);
+    now = 41_000;
+    tuner.report({ summary: { gpuMs: 25.02, fps: 40, refreshMs: 16.67 } }, true);
+    assert.equal(shown.length, 0, 'let go just now');
+    now = 44_000;
+    tuner.report({ summary: { gpuMs: 25.01, fps: 40, refreshMs: 16.67 } }, true);
+    assert.deepEqual(shown, ['struggling']);
+  } finally {
+    delete globalThis.addEventListener;
+  }
+});
+
+test("play's cost relative to a menu's is kept across sessions under the app's prefix and scene", () => {
+  const store = new Map();
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+  try {
+    const settings = Object.assign(fakeSettings({ scale: 1, taaScale: null }), { prefix: () => 'app_' });
+    settings.tuneView = () => ({ scale: settings.scale, minScale: 0.5, step: 0.05, tuneCeiling: 2, ceiling: 2, user: false, taaScale: null, nativePixels: 1536 * 864 });
+    let now = 0;
+    const tuner = new Tuner({ settings, post: () => {}, log: () => {}, now: () => now, scene: 'night' });
+    tuner.ready();
+    const feed = (from, to, gpuMs, mayRaise, context) => {
+      for (let t = from; t <= to; t += 1000) {
+        now = t;
+        tuner.report({ summary: { gpuMs: gpuMs * (t % 2000 ? 1.002 : 0.998), fps: 60, refreshMs: 16.68 } }, mayRaise, context);
+      }
+    };
+    feed(3000, 12_000, 8.0, false, 'menu');
+    feed(13_000, 24_000, 10.4, false, 'play');
+    const stored = store.get('app_tune_play:night');
+    assert.ok(stored, 'stored');
+    const [ratio] = stored.split(',').map(Number);
+    assert.ok(Math.abs(ratio - 1.3) < 0.02, `ratio ${ratio}`);
+    // The next session seeds it.
+    const next = new TunePolicy();
+    next.seedPlayRatio(ratio);
+    assert.equal(next.playRatio(), null, 'seeded, not learned');
+  } finally {
+    delete globalThis.localStorage;
+  }
 });

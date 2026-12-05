@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use awsm_renderer_settings::{
-    AaMode, GpuInfo, SettingsConfig, SettingsHooks, SettingsOptions, SettingsPanel, SettingsStore,
-    SettingsToPage, SettingsUi,
+    AaMode, Advice, AdviceKind, AutoTuneHooks, GpuInfo, SettingsConfig, SettingsHooks,
+    SettingsOptions, SettingsPanel, SettingsStore, SettingsToPage, SettingsUi, TuneSummary,
 };
 use awsm_renderer_stats::{
     FrameInput, SectionSpec, StatRow, StatsCollector, StatsConfig, StatsHooks, StatsPanel,
@@ -67,6 +67,14 @@ pub fn start() {
             extra_rows: vec![row],
         },
     );
+    // The auto-tuner with no hooks of the app's: its banner speaks (0.1.9).
+    settings.auto_tune(AutoTuneHooks {
+        post_taa_scale: Box::new(|scale| record("taa-scale", scale.into())),
+        log: Some(Box::new(|line| record("tune", line.into()))),
+        on_advice: None,
+        on_struggling: None,
+    });
+    settings.tune_ready();
     SETTINGS.with_borrow_mut(|s| *s = Some(settings));
 
     // The stats: a collector here, fed fake 60 Hz frames.
@@ -181,4 +189,29 @@ pub fn compile(mode: &str, phase: &str) {
 #[wasm_bindgen]
 pub fn ready() {
     SETTINGS.with_borrow(|s| s.as_ref().unwrap().ready());
+}
+
+/// The auto-tuner's banner now: `"slow"` (a user's 140%, about 110% fits)
+/// or anything else (struggling). Once a session (`sessionStorage.clear()`
+/// to see it again).
+#[wasm_bindgen]
+pub fn banner(kind: &str) {
+    let advice = (kind == "slow").then_some(Advice {
+        kind: AdviceKind::Slow,
+        scale: 1.4,
+        suggested: 1.1,
+    });
+    SETTINGS.with_borrow(|s| s.as_ref().unwrap().show_tune_banner(advice));
+}
+
+/// A stats report's figures for the auto-tuner (`may_raise`: `undefined`
+/// for the input-idle default).
+#[wasm_bindgen]
+pub fn tune(gpu_ms: f64, fps: f64, may_raise: Option<bool>) {
+    let summary = TuneSummary {
+        gpu_ms: Some(gpu_ms),
+        fps: Some(fps),
+        refresh_ms: Some(1000.0 / 60.0),
+    };
+    SETTINGS.with_borrow(|s| s.as_ref().unwrap().tune_in(summary, may_raise, None));
 }

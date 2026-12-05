@@ -19,6 +19,7 @@ use crate::{migrate_legacy_aa, AaMode, ResolutionPolicy, SettingsConfig};
 /// | `<prefix>aa` | the mode id (`"taa"`) |
 /// | `<prefix>stats` | the stats panel shown (`"1"` / `"0"`) |
 /// | `<prefix>stats_open_<group>` | a stats group expanded |
+/// | `<prefix>tune_play`, `<prefix>tune_play:<scene>` | the auto-tuner: play's GPU cost over a menu's, `"1.300,<epoch ms>"` (0.1.9) |
 ///
 /// localStorage is shared by everything on one origin, so each app needs a
 /// prefix of its own. Values are only written when the user makes a choice;
@@ -164,9 +165,10 @@ impl SettingsStore {
     }
 
     /// The keys `?reset` clears that are present now: the kit's own
-    /// (`res_scale`, `res_pixels`, `aa`, `stats`, every `stats_open_*`, and
-    /// 0.1.6's `ss` / `ss_amount`), the legacy pair and the app's registered
-    /// keys. Nothing else under the prefix.
+    /// (`res_scale`, `res_pixels`, `aa`, `stats`, every `stats_open_*`,
+    /// 0.1.6's `ss` / `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*`),
+    /// the legacy pair and the app's registered keys. Nothing else under the
+    /// prefix.
     pub fn reset_keys(&self) -> Vec<String> {
         let mut keys = vec![
             self.key("res_scale"),
@@ -177,10 +179,12 @@ impl SettingsStore {
             self.key("stats"),
         ];
         let open = self.key("stats_open_");
+        let play = self.key("tune_play");
+        let scenes = format!("{play}:");
         keys.extend(
             storage::keys()
                 .into_iter()
-                .filter(|key| key.starts_with(&open)),
+                .filter(|key| key.starts_with(&open) || *key == play || key.starts_with(&scenes)),
         );
         if let Some((msaa, smaa)) = &self.legacy_aa_keys {
             keys.push(msaa.clone());

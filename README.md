@@ -8,13 +8,13 @@ app used to copy by hand, in one place:
 | `awsm-renderer-settings` (crate) | Anti-aliasing modes (Off, SMAA, MSAA 4×, TAA, TAA Quality / Balanced / Performance), defaults per device class and display density, the resolution policy (above native on a ~1x display), the resolution auto-tuner, storage and URL flags, applying a mode to the renderer behind a "compiling pipelines" overlay, the GPU probe, the settings messages, and a web-sys Settings panel |
 | `awsm-renderer-stats` (crate) | The stats panel's numbers: a worker-side collector (frame windows, warm-up, EMA, refresh rate, missed frames, frame budget, renderer CPU scopes and GPU passes), a serde `FrameReport` with app sections, and a web-sys panel that shows it |
 | `awsm-renderer-kit-web` (crate, internal) | localStorage, URL flags, `postMessage` and DOM helpers both crates share |
-| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `tune.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
+| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `tune.js`, `tune-banner.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
 
 Built for awsm-renderer **0.46.0**. MIT OR Apache-2.0.
 
 Contents: [The shape](#the-shape) · [API](#api) · [Protocol](#protocol) ·
 [Depending on it](#depending-on-it) · [How to adopt](#how-to-adopt) ·
-[An auto-tuner](#an-auto-tuner) · [Above native](#above-native) ·
+[An auto-tuner](#an-auto-tuner) · [GPU power states](#gpu-power-states) · [Above native](#above-native) ·
 [TAA and the resolution setting](#taa-and-the-resolution-setting) ·
 [Decisions](#decisions) · [Working on the kit](#working-on-the-kit)
 
@@ -74,7 +74,9 @@ Core:
 | `migrate_legacy_aa(msaa, smaa)` | the Rust v1 projects' pre-0.42 `awsm_msaa` / `awsm_smaa` keys, as they migrated them |
 | `show_quality_notice(device, stored_scale, stored_aa)` | |
 | `retune_target(mode) -> RetuneLever { CanvasScale, TaaRenderScale }` | which lever an auto-tuner moves |
-| `TunePolicy` | the auto-tuner's policy, pure and clock-free: `ready`, `report(now, &TuneSummary, &TuneView, may_raise) -> TuneOutcome { canvas, taa, advice, struggling }`, `resized`, `user_chose`, `mode_changed`, `cost_changed`, `recalibrate`, `restart`; `frame_interval` (refreshes per frame for a pacer), `frame_budget`, the constants (`GPU_AIM`, `GPU_OVER`, `RAISE_FIXED_SHARE`, …) ([below](#an-auto-tuner)) |
+| `TunePolicy` | the auto-tuner's policy, pure and clock-free: `ready`, `report(now, &TuneSummary, &TuneView, may_raise) -> TuneOutcome { canvas, taa, advice, struggling }`, `report_in(now, &TuneSummary, &TuneView, may_raise, TuneContext)` (0.1.9), `resized`, `user_chose`, `mode_changed`, `cost_changed`, `recalibrate`, `restart`; `frame_interval` (refreshes per frame for a pacer), `frame_budget` ([below](#an-auto-tuner)) |
+| `TuneContext` | `Menu`, `Play` (default): what a report's frames show (0.1.9); `from_may_raise(bool)` (a good moment is a menu, the rest play: 0.1.8's meaning) |
+| `TuneBannerUi` | the auto-tuner's default banner's words (`struggling_text`, `slow_text` with `{scale}` / `{suggested}`, `settings_label`, `auto_label`, `dismiss_label`), `text(Option<&Advice>)`; `TUNE_BANNER_CSS`, its default look (0.1.9) |
 | `AaModeInfo { id, label, description, taa_scale }` | a menu entry; `taa_scale` (`taaScale`) is the mode's own TAA render scale |
 | `SettingsToPage`, `SettingsToWorker`, `SettingsOptions`, `GpuInfo`, `InitSettings`, `KIT_VERSION` | the protocol, below |
 
@@ -111,7 +113,10 @@ FullscreenHooks { key, on_change })`, `fullscreen::toggle()`,
 `.is_user_scale()`, `.dpr()`, `.ceiling()`, `.is_open()`, `.use_auto()` (the Auto button), `.cost_changed()`,
 `.set_auto_scale(scale)`, `.clear_auto_scale()`, `.tune_view()`; the auto-tuner
 `.auto_tune(AutoTuneHooks { post_taa_scale, log, on_advice, on_struggling })`,
-`.tune_ready()`, `.tune(TuneSummary, may_raise)` ([An auto-tuner](#an-auto-tuner)). `SettingsUi`
+`.tune_ready()`, `.tune(TuneSummary, may_raise)`, `.tune_in(TuneSummary,
+Option<bool>, Option<TuneContext>)`, `.set_tune_banner(Option<TuneBannerUi>)`
+and `.show_tune_banner(Option<Advice>)` (0.1.9), `INPUT_IDLE_MS`
+([An auto-tuner](#an-auto-tuner)). `SettingsUi`
 holds the words and knobs (`title`, `hint`, `close_class`, notice and
 overlay text, `show_aa`, `escape_stops`).
 
@@ -162,10 +167,11 @@ settings.isUserScale(); settings.dpr(); settings.ceiling(); settings.isOpen(); s
 settings.setAutoScale(scale); settings.clearAutoScale(); settings.tuneView();
 
 import { Tuner } from './kit/tune.js';
-const tuner = new Tuner({ settings, post, log, onAdvice, onStruggling });   // attaches to settings
-tuner.ready();                        // the scene is on screen
-tuner.report(statsMessage, mayRaise); // each `stats` report (mayRaise defaults to true)
-tuner.costChanged();                  // the app changed what a frame costs
+const tuner = new Tuner({ settings, post, log, onAdvice, onStruggling, banner });   // attaches to settings
+tuner.ready();                                 // the scene is on screen
+tuner.report(statsMessage, mayRaise, context); // each `stats` report (0.1.9: both optional, below)
+tuner.costChanged();                           // the app changed what a frame costs
+tuner.showBanner(kind, detail);                // the kit's banner now (0.1.9: 'struggling' | 'slow')
 
 const stats = installStats({ prefix, panel, button, post, onHelp, pagePart, appSections, sectionRows, shown });
 stats.handleMessage(msg);      // → true for `stats`
@@ -179,7 +185,9 @@ installFullscreen({ button, key: 'KeyF', onChange(active) {} });
 `settings.js` also exports the policy functions (`ResolutionState`,
 `autoScale`, `defaultScale`, `backingSize`, `scaleCeiling`, `initialAa`,
 `pickDefaultAt`, …) and `SETTINGS_UI`, the default words; `tune.js` exports
-`TunePolicy` (the crate's twin), `frameInterval`, `frameBudget` and the constants. `kit-web.js` exports `KIT_VERSION`;
+`TunePolicy` (the crate's twin), `frameInterval`, `frameBudget`, `contextOf`
+and the constants; `tune-banner.js` exports `TuneBanner`, `TUNE_BANNER_UI`,
+`TUNE_BANNER_CSS`, `bannerText`. `kit-web.js` exports `KIT_VERSION`;
 `Settings` warns in the console when the worker's `kitVersion` (in
 `settings-options`) differs, i.e. when the crates' tag and the synced JS
 are out of step.
@@ -448,8 +456,10 @@ and its twin in `js/tune.js`, run against the same sequences
 in `js/tune.js`, `SettingsPanel::auto_tune` in the crate.
 
 **What it holds to: at least 60 fps with headroom, then the sharpest picture
-that fits.** From each stats report (`summary`: `gpuMs`, `fps`, `refreshMs`;
-reports with a `status` are skipped):
+that fits.** The frame rate says when a frame is in trouble; the GPU time is
+a relative figure, comparable only within one power state of the GPU
+([GPU power states](#gpu-power-states)). From each stats report (`summary`:
+`gpuMs`, `fps`, `refreshMs`; reports with a `status` are skipped):
 
 - **Budget**: the frame interval of the slowest rate at or above 60 fps that
   divides the refresh (`frame_interval` / `frameInterval`: 60 Hz 16.7 ms,
@@ -463,35 +473,90 @@ reports with a `status` are skipped):
   panel's GPU group is open (its per-pass timestamps inflate the cost on
   some GPUs); the panel shows a held figure as "(held)". Without it the
   tuner goes by the frame rate.
-- **Lower** after two reports over 88% of the budget, or over 75% with the
-  frame rate under 95% of its target (a one-second mean near the budget
-  hides the frames over it), to 75%, as if the cost went with the pixel
-  count (it does not quite, so it errs low). Without a GPU figure: two
-  reports under 85% of the frame rate, 10% lower.
-- **A capped frame rate is not the GPU's.** If lowering on the frame rate
+- **Lower on missed frames**: the frame rate under 95% of its target (not
+  known to be capped by something else) with the GPU over 75%, two reports
+  in a row: any lever, to where the cost model (the same as for raising,
+  below) puts the GPU at 75% (a one-second mean near the budget hides the
+  frames over it). Without a GPU figure: two reports under 95% of the frame
+  rate, 10% lower.
+- **The GPU time alone** (over 88%, the frame rate held or unknown) moves
+  only a canvas **above** native, toward native: that extra is where
+  headroom is spent. Never TAA's render scale, never the canvas below
+  native: those need missed frames. Two reports (five while the reading is a
+  slow power state's: 1.25–1.6× the fastest settled reading of the same
+  frame, the same pixels, TAA scale and context, in the last 5 minutes). And
+  the lowering is a probe: if its first settled reading in that context has
+  not fallen by half of what the pixels predict (a GPU that holds itself
+  busy at a share of its choosing reads the same at any size), the canvas
+  goes back up and the GPU time alone lowers nothing more until the next
+  calibration. A reading still falling (more than 2% under the one before)
+  with the frame rate held does not count: it is the smoothed figure
+  catching up with a lowering (EMA 0.35 a window: after a drop from 45 ms to
+  14 it reads over a 16.7 ms budget for ~7 s, the frame rate at 60 all
+  along).
+- **A capped frame rate is not the GPU's.** If lowering on missed frames
   twice gains no frame rate (a 30 fps cap, a 50 Hz display, a throttled
-  page), the levers go back, and the frame rate alone moves nothing more and
-  counts toward no last resort, until the canvas size, the mode or the cost
-  changes.
-- **Raise** when the cost at the raised scale, predicted with a fixed share
-  of the frame that does not depend on the pixels, stays within 75%; at a
-  good moment, within 75% of play's cost too (the tuner keeps the latest
-  settled reading at a good moment and at another, and carries how much
-  dearer play reads); only for a gain worth a resize (10%, or two steps if
-  less); only on a settled reading (within 2% of the report before: the
-  GPU figure is smoothed, EMA 0.35 a window, so after a resize it lags);
-  never in the first 8 s after `ready`; only at a good moment (`mayRaise` /
-  `may_raise`, e.g. between rounds or on a title screen; the Settings modal
-  open counts as one; and for 15 s after Auto), because a canvas resize
-  hitches and resets TAA's history. The fixed share is learned from the
-  report at a canvas move and the first settled one after it (same TAA
-  scale, same kind of moment, within 30 s), else 40% (measured: Dreidel
-  Derby, M1 Max, 1536x864), and taken as at most 60%. (Not "only under
-  62%": a ~1x title at 10.66 ms of a 16.68 ms budget never raised that way,
-  though 135% fits.)
-- **No oscillation**: a scale that went over budget caps raises for 3
-  minutes at `failed × sqrt(0.75 / 0.88)`; two settled readings over 82%
-  after a raise take it back, and it counts as failed.
+  page), the levers go back, and missed frames move nothing more and count
+  toward no last resort, until the canvas size, the mode or the cost
+  changes. While the frame rate does not hold, nothing is raised past 75%
+  and no trial is made (no burst of resizes at the first menu after play).
+- **Contexts** (0.1.9): **the scale is chosen for play.** Each report is
+  `menu` (a title, results, an interlude) or `play` (the scene as it is
+  played; a paused game whose frame costs what play costs is play). Play's
+  cost is its **peak** settled reading over 5 minutes at the current canvas
+  size (else at the size it was measured at last), so a round that turns
+  heavy keeps counting; a menu's is its latest. A context teaches only once
+  it has run 5 s (the smoothed figure still carries the other context's cost
+  before). Every raise, of the canvas or of TAA's render scale, keeps play
+  within 75%, and a menu within 82% once play's cost is known and the frame
+  rate holds (75% otherwise): Dreidel Derby's title, ~1.9 ms dearer than
+  play at 145% (depth of field), no longer holds play ~2 ms under what it
+  affords. Play's cost is also known as a ratio to a menu's at the same
+  pixels (`play_ratio()` / `playRatio()`), which the adapters keep across
+  sessions (`<prefix>tune_play`, `<prefix>tune_play:<scene>`: `"1.300,<epoch
+  ms>"`, believed 30 days, replaced when a session measures it again;
+  `?reset` clears it) and seed at the start (`seed_play_ratio`), so a second
+  session's title holds play to 75% before play is ever measured. A raise
+  that a settled reading in play allows is kept for the next good moment (up
+  to a minute) and made at its first report, with the frame rate held (and
+  only if the moment's context was held to: a title whose cost is unknown
+  waits for its own reading).
+- **Raise** when the cost at the raised scale, by the cost model (a share of
+  the frame that does not grow with the pixels: learned from the report at a
+  canvas move and the first settled one after it, same TAA scale, same
+  context, within 30 s; else 40%, at most 60%), fits every context's aim;
+  only for a gain worth a resize (10%, or two steps if less); only on a
+  settled reading (within 2% of the report before: the GPU figure is
+  smoothed, EMA 0.35 a window, so after a resize it lags); never in the
+  first 8 s after `ready` (the GPU starts in the fast state the load put it
+  in, then steps down); only at a good moment (`mayRaise` / `may_raise`;
+  the Settings modal open counts as one; and for 15 s after Auto), because a
+  canvas resize hitches and resets TAA's history. Two settled readings over
+  82% after a raise (over 88% for a menu allowed 82%) put it back where it
+  came from, and it counts as failed.
+- **Trials** (0.1.9): when no raise fits by the figures but the frame rate
+  holds and the GPU reads (and is heading) under the trial line (75% in
+  play; in a menu 80%, and 70% while play's cost is unknown: a reading that
+  low with no full step fitting is a slow state's, not the 74% of a GPU
+  already at its aim), one step up (the least gain worth a resize) is tried
+  at a good moment if its predicted cost where it is watched stays under 88%
+  (every other known context's under its aim): a slow power state usually
+  steps up under the added load. It is judged on where the smoothed GPU time
+  is heading (the report before plus the change over the EMA's 0.35), once
+  two reports agree within 3%: kept within the line; else back at once (also
+  on missed frames, or with no verdict in 20 s), the scale counts as failed,
+  and no trial follows for a minute. Two trials at most between
+  calibrations (Auto, a mode or a cost change; a resize does not reset the
+  count), the second only after a kept one or with a slow power state seen.
+  (The fast-state title at 135%, true cost at 145% 83%: back in 200 of 200
+  noise seeds, where judging on the smoothed reading kept it in 96.)
+- **Bounded moves** (0.1.9): canvas moves that answer no missed frame
+  (raises, trials, their take-backs, the GPU time's lowerings) are at most 4
+  in any 10 minutes; a raise waits for the window (a take-back is always
+  made, and counts). Auto clears the count; a resize or a mode change does
+  not. A scale that failed caps raises at `failed × sqrt(0.75 / 0.88)` for
+  3 minutes, twice as long each time the same lever fails again (6, 12, up
+  to 24 minutes) until the next calibration.
 - **Levers**, under a TAA mode: a canvas above native comes down to native
   first; then TAA's internal render scale, from the mode's own down to 50%
   (`taa-scale` → `apply_taa_scale`: no compile, history kept); then the
@@ -504,9 +569,12 @@ reports with a `status` are skipped):
   again), nor for 3 s after a change, nor while the page is hidden, nor
   between an anti-aliasing pick and its `aa-compile-done`.
 - **The user's choice is never moved** (below). If the figures say it is
-  well off (over 88%; or under 62% with 15% more scale to gain, at a good
-  moment), `onAdvice({ kind: 'slow' | 'sharper', scale, suggested })` hears
-  it after three such reports, once per choice: offer `settings.useAuto()`.
+  well off, `onAdvice({ kind: 'slow' | 'sharper', scale, suggested })`
+  hears it after three such reports, once per choice: offer
+  `settings.useAuto()`. "Slow" needs frames missed at it with the GPU over
+  75% (or the GPU over the whole budget): a high GPU reading with 60 fps held
+  may be a slow power state. "Sharper": under 62% with 15% more scale to
+  gain, at a good moment.
 - **The last resort**: every lever at its floor (canvas and TAA at 50%) and
   the frame still missing the budget for 8 reports in a row:
   `onStruggling({ gpuMs, fps, budget })`, once (Dreidel Derby switches to
@@ -515,14 +583,45 @@ reports with a `status` are skipped):
   `SettingsPanel::cost_changed()`: the model and the failed scales are
   forgotten, the canvas goes back to the default and TAA to the mode's own
   scale (posted to the worker), and tuning starts afresh.
+- **The default banner** (0.1.9): an app that does not pass `onStruggling`
+  / `on_struggling` gets the kit's banner when the tuner runs out of levers
+  ("can't hold a steady 60 fps here … a lighter anti-aliasing mode in
+  Settings may help", with a Settings button), and one without `onAdvice` /
+  `on_advice` gets it for a user's resolution at which frames are missed
+  (with Use Auto). Shown only at a good moment with no input for 3 s and
+  nothing held (so an app passing `true` for every report still gets none
+  over the action); at most once a session per kind and page
+  (sessionStorage); Dismiss, or Escape. A queued banner is dropped when the
+  user presses Auto, moves the slider or picks a mode. A hook the app passes
+  replaces it for that kind, so a game that handles them gets one message,
+  its own. `banner: false` / `set_tune_banner(None)` turns it off; `banner:
+  { container, ...words }` / `set_tune_banner(Some(TuneBannerUi { .. }))`
+  words it (`TUNE_BANNER_UI`); JS `banner: { show(kind, detail) }` replaces
+  it. An app's own hook can still show it: `tuner.showBanner(kind, detail)`
+  / `show_tune_banner(advice)`. `tune.js` loads `tune-banner.js` only when it
+  first shows the banner (a deploy missing the file still tunes). Styled
+  like the Settings panel: the app's CSS on `.tune-banner`,
+  `.tune-banner-text` (the polite live region, `role="status"`, its text set
+  just after the banner shows so it is announced; the buttons are outside
+  it), `.tune-banner-actions`, `.tune-banner-action`,
+  `.tune-banner-dismiss`; shown and hidden with `hidden` plus an inline
+  `display: none`, inline z-index 24; a default look as one constructed
+  stylesheet in `document.adoptedStyleSheets` (a strict CSP's `style-src`
+  does not block it; a `<style id="awsm-kit-tune-banner-style">` at the start
+  of `<head>` where that is unsupported), every rule `:where(…)` (zero
+  specificity: any app rule wins).
 - **Another display** (a window dragged between a Retina and a 1x screen):
   a default anti-aliasing mode follows the density (an upscaling preset
   under 1.5 becomes plain TAA, and back), and the tuner starts over. A
   stored or `?aa=` mode is kept.
 
-Simulated with the measured Dreidel Derby model (1536x864 at 1x: ~6 ms fixed
-+ ~2.85 ms per megapixel on the title, play ~15% cheaper): it settles at 135%,
-12.9 ms on the title (77% of 16.7) and 11.0 ms in play, no second over budget.
+Simulated (`fixtures/gen-tune.mjs`) with the measured Dreidel Derby model
+(1536x864 at 1x, the fast state: play 8.4 ms at 100%, 11.9 at 145%; the
+title 8.05 / 13.8; the slow state 1.4×): the title alone settles at 135%
+(74%; after two minutes with no play, one trial to 145%, heading for 83%,
+goes back); a load whose GPU sits in the slow state (11.3 ms at 100%) takes
+a trial step to 110%, the GPU steps up, and it settles at 140%; with play's
+cost known, 145% (play 71%, the title 83%).
 
 Wiring, JS page (the Settings tell the tuner about resizes, slider moves,
 mode changes, compiles, the display and Auto themselves):
@@ -530,19 +629,34 @@ mode changes, compiles, the display and Auto themselves):
 ```js
 const tuner = new Tuner({ settings, post: (msg) => worker.postMessage(msg), onAdvice, onStruggling });
 // the worker's messages:
-if (stats.handleMessage(msg)) tuner.report(msg, mayRaise);   // mayRaise: default true
+if (stats.handleMessage(msg)) tuner.report(msg, mayRaise, context);
 // the scene is on screen (after every load):
 tuner.ready();
 ```
+
+`mayRaise` and `context` (0.1.9), both optional:
+
+| The app passes | A good moment | Context |
+|---|---|---|
+| nothing | no input (keys, pointer, wheel, touch, a gamepad) for `INPUT_IDLE_MS` (3 s) and nothing held down; 0.1.8: always | `play` |
+| `mayRaise` | as given | a good moment `menu`, the rest `play` (0.1.8's two kinds) |
+| `mayRaise`, `context` | as given | as given: a countdown or pause is `mayRaise: true` with `'play'` |
+
+The Settings modal open is always a good moment. Dreidel Derby's wiring
+(`mayRaise` = title or results) keeps working as it was and gains the
+contexts: its title is the menu, the rest play.
 
 Rust page: `settings.auto_tune(AutoTuneHooks { post_taa_scale: Box::new(|scale|
 post(SettingsToWorker::TaaScale { scale })), log, on_advice, on_struggling })`,
 `settings.tune_ready()` with the scene, and after each stats message
 (`stats.handle_js(..)`): `settings.tune(TuneSummary { gpu_ms, fps,
-refresh_ms }, may_raise)` from `stats.last_report()` when its `status` is
-`None`. Worker: on `SettingsToWorker::TaaScale { scale }` keep the latest
-and apply it in the frame loop with `apply_taa_scale` (drop it on an
-`anti-alias`).
+refresh_ms }, may_raise)` (or `settings.tune_in(summary, may_raise:
+Option<bool>, context: Option<TuneContext>)`, as the table) from
+`stats.last_report()` when its `status` is `None`. A scene key for play's
+kept cost: JS `new Tuner({ scene })` / `tuner.setScene(key)`, Rust
+`settings.set_tune_scene(key)`. Worker: on
+`SettingsToWorker::TaaScale { scale }` keep the latest and apply it in the
+frame loop with `apply_taa_scale` (drop it on an `anti-alias`).
 
 An app with a tuner of its own can still drive the levers directly:
 `retune_target(mode)` says which applies; `setAutoScale` /
@@ -552,13 +666,76 @@ new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
 
 ### Known limits
 
-- The cost model is two numbers (a fixed share and a per-pixel cost); a
-  scene whose cost is not like that (a sudden effect) is caught by the
-  lowering rules, not predicted.
-- The busy/quiet ratio needs a settled reading of each kind within 5
-  minutes; the first raise of a session cannot know play's cost.
+- The cost model is two numbers (a share of the frame that does not grow
+  with the pixels, and the rest that does); a scene whose cost is not like
+  that (a sudden effect) is caught by missed frames, not predicted.
+- **The GPU time alone never takes TAA's render scale or the canvas below
+  native**: a GPU reading 90%+ with the frame rate held stays there (in the
+  review's model GPUs, 58.5 fps at 93% busy holds; fps under 95% of target
+  does not). A tighter frame-rate line would catch more of that, and more
+  noise with it (±4 fps noise already trips the 95% line now and then).
+- A load that starts slow, on a GPU the OS steps up only at 80% busy or
+  more, keeps its first-session trial within 70% and stays where the figures
+  put it (one trial up and back); once play's cost is known (or the menu
+  has been alone for 2 minutes) the trial line is 80% (75% in play).
+- A slow power state is only seen on a frame measured faster before.
+- A scene that grows 25–60% dearer in place (more on screen) reads like a
+  slow power state: the GPU time's lowering above native waits five reports
+  instead of two, as long as the frame rate holds.
+- A fresh session may spend its four counted moves in the first minute
+  (raise, raise, trial, back); then it is bounded.
 - A GPU shared with another heavy tab or app reads as a dearer scene: the
-  tuner lowers, and raises again 3 minutes after the last failure.
+  tuner lowers on missed frames, and raises again once the failed scale is
+  forgotten.
+
+## GPU power states
+
+Measured on an M1 Max (Dreidel Derby, 1536x864 at 1x, 2026-12-04, with a
+Metal System Trace): the same frozen title frame reads ~8 ms of GPU time in
+one page load and ~11 ms in another (the stats: 7.97 and 8.08 ms vs 11.22
+and 11.3). The trace shows why: in the fast loads the GPU ran in its
+"Maximum" performance state 99% of the time (busy 7.67 ms a frame), in the
+slow one in "Medium" 94% of the time (busy 10.09 ms), and every pass was
+slower by the same factor (~1.32 busy, ~1.4 as the stats read it). macOS
+drops the GPU to the slower state when frames finish early, and raises it
+again when they run long. A paused play frame read 8.3 ms in three loads and
+9.8–10.1 in three others; the first seconds after a load read light (7.9 ms)
+before settling at 9.5–10.7 as the state stepped down.
+
+What it means for a tuner that reads GPU time as headroom:
+
+- **The same scene settled at different scales**: 110% canvas in a slow
+  load, 140% in a fast one, both holding 60 fps. A slow state's figure
+  looks like a dearer scene.
+- **Resolution-independent work is ~1 ms of ~8** (shadow maps, culling,
+  geometry). 0.1.8's "about 6 ms fixed of 9–10" compared readings from two
+  states, as did an apparent 3–6 ms more for later nights (within one load,
+  nights 1–8 cost 8.2–8.5 ms). The GPU time does grow slower than the
+  pixel count, though: in the fast state the paused play frame read 8.4 ms
+  at 100% and 11.9 at 145% (2.1× the pixels), the title 8.05 and 13.8.
+  `RAISE_FIXED_SHARE` (0.4) stands for that, not for fixed work.
+- **Headroom is relative to the state.** A reading under 75–80% of the
+  budget is headroom in whatever state the GPU is in, and a faster state
+  only adds more. A reading near the line in a slow state may not be a
+  problem at all: under more load the OS steps the GPU up rather than drop
+  frames.
+
+So 0.1.9's tuner takes the frame rate as the signal of trouble and the GPU
+time as relative within a state: it lowers any lever on missed frames, and
+on the GPU time alone only a canvas above native, as a probe that is undone
+if the reading does not fall with the pixels; it compares a frame's reading
+with the fastest it has seen of that frame (a jump of 1.25–1.6× is a slow
+state); and where the figures allow no raise but the frame rate holds, it
+tries one step and keeps it only if the GPU time it settles toward shows
+headroom (within 80% in a menu, 75% in play), in whatever state the GPU is
+in by then. Trials and every other move that answers no missed frame are
+bounded (two trials per calibration, a failed scale remembered for 3
+minutes and longer each time, a minute's pause, four such canvas moves in
+any ten minutes), so a GPU that does not step up costs one step up and back.
+
+Comparing GPU timings yourself: compare within one page load, or repeat
+loads and compare like with like (a Metal trace says which state a frame
+ran in: awsm-renderer's `docs/PROFILING-METAL.md`).
 
 ## The default resolution and the user's choice
 
@@ -691,18 +868,40 @@ The spec left these to the kit; this is what it does and why.
   hooks (`mayRaise`, `onAdvice`, `onStruggling`, the log). It raises by the
   predicted cost, not by a low reading, and remembers what failed, so it
   settles instead of oscillating between a title screen and play.
+- **The frame rate is the signal of trouble, the GPU time a relative one**
+  (0.1.9, [GPU power states](#gpu-power-states)): no tuner can tell a slow
+  power state (or a GPU that holds itself busy) from a dearer scene by the
+  GPU time alone, so it is trusted within a frame (the fastest reading of
+  the same frame), checked by a bounded one-step trial, and allowed to lower
+  only the luxury above native, as a probe; never by a guessed state
+  factor.
+- **Contexts are two, menu and play** (0.1.9), not app-named strings: the
+  kit has to know which one the scale is for. `mayRaise` alone keeps
+  0.1.8's meaning, so no existing game changes; a game can split "good
+  moment" from "what is on screen" with the optional context.
+- **Safer defaults for an app that wires nothing** (0.1.9): no `mayRaise`
+  means a moment without input rather than any moment, and the kit's own
+  banner speaks when the app has no struggling or advice hook.
 - **The density rule for the AA default** moved from Dreidel Derby into
   `AaDefaults::pick_at`, so every app with an upscaling default gets it.
 
 ## Working on the kit
 
 ```sh
-scripts/check.sh                       # fmt, cargo test, node tests, clippy (wasm + native), wasm check per feature set
+scripts/check.sh                       # fmt, cargo test, node tests, the generated fixture, clippy (wasm + native), wasm check per feature set
 node --test js/test/*.test.mjs         # the JS twins against fixtures/resolution.json and fixtures/tune.json
+node fixtures/gen-tune.mjs [--check]   # the auto-tuner's generated cases (a model GPU; DEBUG=1 prints each case's moves)
 scripts/ui-harness.sh <out-dir> [port] # the Rust panels on a page with fake data (examples/ui-harness)
 ```
 
+The harness page has `harness.banner('slow' | 'struggling')` (the Rust
+banner; `sessionStorage.clear()` to see it again) and `harness.tune(gpuMs,
+fps, mayRaise)` (a report for the Rust panel's auto-tuner, which has no
+hooks); everything the panels do is in `window.__harness`.
+
 Changing the policy: change the Rust, regenerate or extend
-`fixtures/resolution.json` (or `fixtures/tune.json` for the auto-tuner),
-mirror the change in `js/settings.js` / `js/tune.js`, run both
-test suites, then bump the version and the CHANGELOG.
+`fixtures/resolution.json` (or `fixtures/tune.json` for the auto-tuner:
+hand-made cases first, then `node fixtures/gen-tune.mjs`, whose cases state
+their intent and fail the generator if the policy breaks it), mirror the
+change in `js/settings.js` / `js/tune.js`, run both test suites, then bump
+the version and the CHANGELOG.

@@ -1,0 +1,635 @@
+// gen-tune.mjs — writes the 0.1.9 cases of fixtures/tune.json: the JS twin
+// (js/tune.js TunePolicy) run against a model of the GPU, its outcomes
+// recorded as each step's `expect`. The crate's test then holds the Rust
+// twin to the same steps. Cases written here carry `"source": "gen-tune.mjs"`
+// and are replaced on each run; the hand-made ones before them are kept.
+//
+//   node fixtures/gen-tune.mjs          # rewrite fixtures/tune.json
+//   node fixtures/gen-tune.mjs --check  # exit 1 if it would change
+//
+// Each case also states what it is for (`want`), checked here, so a policy
+// change that breaks the intent fails before it reaches the fixture.
+//
+// The model: Dreidel Derby on an M1 Max, 1536x864 at 1x (2026-12-04), in the
+// GPU's fast ("Maximum") power state: play 8.4 ms at 100%, 11.9 at 145%; the
+// title (depth of field) 8.05 / 13.8; affine in the canvas pixels, and in
+// TAA's render scale squared. In the slow ("Medium") state every pass is 1.4×
+// (a Metal trace: 7.67 vs 10.09 ms busy, the same frame; the stats read 8.0 vs
+// 11.3). macOS steps the GPU up when frames run long: here, over 75% busy.
+// The stats smooth the GPU time (EMA 0.35 a ~1 s window); the frame rate is
+// 60 while the GPU fits the frame.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+import { TunePolicy, frameBudget } from '../js/tune.js';
+
+const FILE = fileURLToPath(new URL('./tune.json', import.meta.url));
+const SOURCE = 'gen-tune.mjs';
+
+const DD_NATIVE = 1536 * 864;
+const DD = { play: { a: 5.23, b: 2.39 }, menu: { a: 2.84, b: 3.93 } }; // ms, ms per megapixel
+const SLOW = 1.4;
+const STEP_UP = 0.75;
+
+const round = (x) => Math.round(x * 1e4) / 1e4;
+
+const ddView = (scale = 1) => ({
+  scale,
+  minScale: 0.5,
+  step: 0.05,
+  tuneCeiling: 2,
+  ceiling: 2,
+  user: false,
+  taaScale: 1,
+  nativePixels: DD_NATIVE,
+});
+
+// A GPU in a power state. `model[context]` = { a, b }: ms = a + b × MP × taa².
+class Gpu {
+  constructor({ model, state = 'max', stepUp = STEP_UP, budget = 1000 / 60 }) {
+    Object.assign(this, { model, state, stepUp, budget });
+  }
+
+  cost(context, pixels, taa, scene = 1) {
+    const { a, b } = this.model[context];
+    const fast = (a + (b * pixels * taa * taa) / 1e6) * scene;
+    return this.state === 'max' ? fast : fast * SLOW;
+  }
+
+  // The OS's call after a window of frames at `ms`.
+  settle(ms) {
+    if (this.state === 'medium' && this.stepUp !== null && ms > this.budget * this.stepUp) this.state = 'max';
+  }
+}
+
+// One case: a policy, its view, and the steps it was given.
+function makeCase(name, view, want, script) {
+  const policy = new TunePolicy();
+  const state = { ...view };
+  const steps = [];
+  const outs = [];
+  let pendingPatch = null;
+  const api = {
+    view: state,
+    policy,
+    taa: () => policy.taaScale() ?? state.taaScale ?? 1,
+    ready(now) {
+      policy.ready(now);
+      steps.push({ do: 'ready', now });
+    },
+    resized(now) {
+      policy.resized(now);
+      steps.push({ do: 'resized', now });
+    },
+    seedPlayRatio(ratio) {
+      policy.seedPlayRatio(ratio);
+      steps.push({ do: 'seedPlayRatio', ratio });
+    },
+    // The ratio the policy has learned (for an adapter to keep), recorded.
+    playRatio() {
+      const ratio = policy.playRatio();
+      steps.push({ do: 'playRatio', expect: ratio === null ? null : Math.round(ratio * 1e6) / 1e6 });
+      return ratio;
+    },
+    userChose(now, patch = null) {
+      policy.userChose(now);
+      Object.assign(state, patch ?? {});
+      steps.push({ do: 'userChose', now });
+      if (patch) pendingPatch = patch;
+    },
+    costChanged(now, patch = null) {
+      const resetTaa = policy.costChanged(now);
+      Object.assign(state, patch ?? {});
+      steps.push({ do: 'costChanged', now, ...(patch ? { view: patch } : {}), resetTaa });
+    },
+    report(now, summary, { mayRaise = false, context = null } = {}) {
+      const s = {
+        gpuMs: summary.gpuMs === null || summary.gpuMs === undefined ? null : round(summary.gpuMs),
+        fps: summary.fps === null || summary.fps === undefined ? null : round(summary.fps),
+        refreshMs: summary.refreshMs ?? 16.68,
+      };
+      const out = policy.report(now, s, state, mayRaise, context);
+      const step = { do: 'report', now, summary: s };
+      if (pendingPatch) {
+        step.view = pendingPatch;
+        pendingPatch = null;
+      }
+      if (mayRaise) step.mayRaise = true;
+      if (context) step.context = context;
+      const expect = {};
+      if (out.canvas !== null) expect.canvas = out.canvas;
+      if (out.taa !== null) expect.taa = out.taa;
+      if (out.advice) expect.advice = { kind: out.advice.kind, suggested: out.advice.suggested };
+      if (out.struggling) expect.struggling = true;
+      if (Object.keys(expect).length) step.expect = expect;
+      steps.push(step);
+      outs.push({ now, scale: state.scale, ...out, gpuMs: s.gpuMs, fps: s.fps, context: context ?? (mayRaise ? 'menu' : 'play') });
+      if (out.canvas !== null) state.scale = out.canvas;
+      return out;
+    },
+    // Reports every `every` ms from `from` to `to` (inclusive) off a model
+    // GPU: what each window costs, the smoothed reading, the frame rate.
+    run(gpu, { from, to, every = 1000, context = 'menu', mayRaise = context === 'menu', named = false, scene = () => 1, fps = null, refreshMs = 16.68 }) {
+      for (let now = from; now <= to; now += every) {
+        const pixels = state.nativePixels * state.scale * state.scale;
+        const ms = gpu.cost(context, pixels, api.taa(), scene(now));
+        gpu.ema = gpu.ema === undefined ? ms : gpu.ema + 0.35 * (ms - gpu.ema);
+        gpu.n = (gpu.n ?? 0) + 1;
+        const reading = gpu.ema * (gpu.n % 2 ? 1.003 : 0.997);
+        const budget = frameBudget(refreshMs);
+        const rate = fps ?? (ms <= budget * 0.97 ? 60 : Math.min(60, 1000 / (ms * 1.03)));
+        api.report(now, { gpuMs: reading, fps: rate, refreshMs }, { mayRaise, context: named ? context : null });
+        gpu.settle(ms);
+      }
+    },
+    // Two reports 500 ms apart, the same frame (a settled reading).
+    steady(now, gpuMs, options = {}) {
+      api.report(now - 500, { gpuMs: gpuMs * 1.007, fps: 60, ...options.summary }, options);
+      return api.report(now, { gpuMs, fps: 60, ...options.summary }, options);
+    },
+  };
+  script(api);
+  const result = { name, view, steps, source: SOURCE };
+  if (process.env.DEBUG) {
+    console.log(`\n## ${name}`);
+    for (const o of outs) {
+      const what = [o.canvas !== null ? `canvas ${o.canvas}` : '', o.taa !== null ? `taa ${o.taa}` : '', o.struggling ? 'STRUGGLING' : '']
+        .filter(Boolean)
+        .join(' ');
+      if (what || process.env.DEBUG === 'all') console.log(`  ${o.now} ${o.context} scale ${o.scale} gpu ${o.gpuMs} fps ${o.fps} → ${what}`);
+    }
+  }
+  try {
+    want(outs, state);
+  } catch (error) {
+    error.message = `${name}: ${error.message}`;
+    throw error;
+  }
+  return result;
+}
+
+const moves = (outs) => outs.filter((o) => o.canvas !== null).map((o) => o.canvas);
+const last = (outs) => outs.at(-1);
+
+const cases = [];
+
+// ── GPU power states ────────────────────────────────────────────────────────
+
+cases.push(
+  makeCase(
+    'GPU power states: a load whose GPU sits in the slow state (the title at 100% reads 11.3 ms, 68%) still goes above native: no raise fits by the figures, a trial one step up does, the GPU steps up under it, and raises by the figures follow',
+    ddView(),
+    (outs, view) => {
+      assert.equal(moves(outs)[0], 1.1, 'a trial step first');
+      assert.ok(view.scale >= 1.35 - 1e-9, `reached ${view.scale}`);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: DD, state: 'medium' });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 60_000 });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "GPU power states: the same load in the fast state (8.05 ms at 100%) raises straight to 135% (74%); no trial while play's cost is unknown and the reading is over 70%; once the menu has been alone for two minutes, one trial past the aim, judged on where the GPU time is heading (83%), goes back; then no move for five minutes",
+    ddView(),
+    (outs, view) => {
+      assert.deepEqual(moves(outs), [1.35, 1.45, 1.35], `moves ${moves(outs)}`);
+      assert.ok(outs.find((o) => o.canvas === 1.45).now >= 120_000, 'not before the menu is alone');
+      assert.equal(view.scale, 1.35);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: DD });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 330_000 });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'GPU power states: a flip to the slow state mid-play at 135% (11.0 ms → 15.4, 92%) with the frame rate held lowers nothing while the GPU steps back up; held there for five reports, it lowers',
+    ddView(1.35),
+    (outs, view) => {
+      const first = outs.findIndex((o) => o.canvas !== null);
+      assert.ok(first >= 0 && outs[first].now >= 40_000, `no lowering in the brief flip (${outs[first]?.now})`);
+      // Over 88% five reports in a row before it lowered.
+      const heavy = outs.slice(0, first + 1).reverse().findIndex((o) => !(o.gpuMs > (1000 / 60) * 0.88));
+      assert.ok(heavy >= 5, `heavy reports before lowering: ${heavy}`);
+      assert.ok(view.scale < 1.35 && view.scale >= 1, `${view.scale}`);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: DD, stepUp: null });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 12_000, context: 'play' });
+      // The OS steps the GPU down for a few seconds, then back up.
+      gpu.state = 'medium';
+      c.run(gpu, { from: 13_000, to: 17_000, context: 'play' });
+      gpu.state = 'max';
+      c.run(gpu, { from: 18_000, to: 34_000, context: 'play' });
+      // Down again, and it stays there.
+      gpu.state = 'medium';
+      c.run(gpu, { from: 35_000, to: 50_000, context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'GPU power states: a failed trial backs off; with a slow state seen (the frame read 8.0 ms before, now 11.6) a second trial may follow once the failed scale is forgotten, and after two failures none',
+    { ...ddView(), nativePixels: 1327104 },
+    (outs) => {
+      assert.deepEqual(moves(outs), [1.1, 1, 1.1, 1], `moves ${moves(outs)}`);
+    },
+    (c) => {
+      c.ready(-6000);
+      // A menu, not a good moment (the app said so): the frame's fastest.
+      for (const now of [3000, 3500]) c.report(now, { gpuMs: now === 3000 ? 8.05 : 8.0, fps: 60 }, { context: 'menu' });
+      // A minute later, at a good moment: the same frame at 11.6 (70%), a
+      // slow state. No raise fits; a trial does.
+      let now = 70_000;
+      const at = (gpuMs) => {
+        c.report(now, { gpuMs: gpuMs * (now % 1000 ? 0.997 : 1.003), fps: 60 }, { mayRaise: true });
+        now += 1000;
+      };
+      at(11.6);
+      at(11.6);
+      // The trial's scale reads 81.5%: back.
+      while (now < 80_000) at(c.view.scale > 1 ? 13.6 : 11.6);
+      // Held at 100% (11.6, still the slow state) past the failed scale's
+      // three minutes: a second trial, which fails too.
+      while (now < 280_000) at(c.view.scale > 1 ? 13.6 : 11.6);
+      // Past its (now six) minutes too: no third.
+      while (now < 700_000) at(c.view.scale > 1 ? 13.6 : 11.6);
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'GPU power states: a 50 Hz display (its frame rate never shows 60) raises by the figures only, never a trial; a heavier scene lowers on the frame rate twice, gains nothing, and the levers go back',
+    ddView(),
+    (outs, view) => {
+      const all = moves(outs);
+      assert.equal(all[0], 1.35, `moves ${all}`);
+      assert.ok(all.length === 4 && all[1] < 1.35 && all[2] < all[1] && all[3] === 1.35, `two lowerings, then back: ${all}`);
+      assert.equal(view.scale, 1.35);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: DD });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 40_000, fps: 50, refreshMs: 20 });
+      c.run(gpu, { from: 41_000, to: 80_000, fps: 50, refreshMs: 20, scene: () => 1.1 });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "GPU power states: a weak GPU that cannot hold native (45 ms at 100%, 22 fps) steps down at once, TAA to its floor first, then the canvas below native on missed frames only (never on the GPU time alone); never a raise or a trial back up, the title's lighter readings included",
+    { scale: 1, minScale: 0.5, step: 0.05, tuneCeiling: 1.15, ceiling: 2, user: false, taaScale: 1, nativePixels: 1920 * 1080 },
+    (outs) => {
+      const all = moves(outs);
+      assert.ok(all.length > 0 && all.every((s) => s < 1), `canvas moves ${all}`);
+      for (let i = 1; i < all.length; i++) assert.ok(all[i] < all[i - 1], `never up: ${all}`);
+      const taa = outs.filter((o) => o.taa !== null).map((o) => o.taa);
+      for (let i = 1; i < taa.length; i++) assert.ok(taa[i] < taa[i - 1], `TAA never up: ${taa}`);
+      assert.ok(outs.findIndex((o) => o.taa !== null) <= 2, 'promptly');
+    },
+    (c) => {
+      const gpu = new Gpu({ model: { play: { a: 4, b: 20 }, menu: { a: 3, b: 16 } } });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 20_000, context: 'play' });
+      // Busier play.
+      c.run(gpu, { from: 21_000, to: 60_000, context: 'play', scene: () => 1.3 });
+      // The title: lighter, a good moment.
+      c.run(gpu, { from: 61_000, to: 100_000, context: 'menu' });
+    },
+  ),
+);
+
+// ── Contexts: the scale is for play ─────────────────────────────────────────
+
+cases.push(
+  makeCase(
+    "contexts: play's cost known (8.4 ms at 100%), the title (dearer, depth of field) raises with play held to 75% and itself to 82%; a raise play's reading allows waits for the next good moment and is made at its first report: 145%, play 71%, the title 83%",
+    ddView(),
+    (outs, view) => {
+      assert.equal(view.scale, 1.45);
+      const applied = outs.find((o) => o.canvas === 1.45);
+      assert.equal(applied.context, 'menu');
+      const before = outs[outs.indexOf(applied) - 1];
+      assert.equal(before.context, 'play', 'at the first report of the good moment');
+    },
+    (c) => {
+      const gpu = new Gpu({ model: DD });
+      c.ready(0);
+      // Straight into play (legacy wiring: mayRaise false is play).
+      c.run(gpu, { from: 3000, to: 20_000, context: 'play' });
+      // The title: a good moment, the dearer frame.
+      c.run(gpu, { from: 21_000, to: 40_000, context: 'menu' });
+      c.run(gpu, { from: 41_000, to: 70_000, context: 'play' });
+      c.run(gpu, { from: 71_000, to: 90_000, context: 'menu' });
+      c.run(gpu, { from: 91_000, to: 120_000, context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "contexts: a good moment inside play (a countdown: mayRaise with context 'play') takes the raise play's readings allow at its first report, unsettled",
+    ddView(),
+    (outs, view) => {
+      const applied = outs.find((o) => o.canvas !== null);
+      assert.ok(applied && applied.context === 'play' && applied.now === 13_000, JSON.stringify(applied));
+      assert.ok(view.scale > 1);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: DD });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 12_000, context: 'play', named: true });
+      // The countdown: the first report is still settling (the scene moved).
+      c.report(13_000, { gpuMs: 9.3, fps: 60 }, { mayRaise: true, context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "contexts: a raise worked out in play does not land on a menu whose cost is unknown (the title may be dearer): it waits for the menu's own settled reading",
+    ddView(),
+    (outs) => {
+      const at = outs.filter((o) => o.canvas !== null).map((o) => o.now);
+      assert.deepEqual(at, [4500], `raised at ${at}`);
+    },
+    (c) => {
+      c.ready(-6000);
+      c.steady(3500, 8.4); // play: a raise fits, kept for a good moment
+      c.report(4000, { gpuMs: 9.0, fps: 60 }, { mayRaise: true }); // the title, unsettled
+      c.report(4500, { gpuMs: 9.0 * 0.997, fps: 60 }, { mayRaise: true }); // settled: its own raise
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'trials: frames missed after a trial step take it back at once, before any settled reading',
+    ddView(),
+    (outs) => {
+      assert.deepEqual(moves(outs), [1.1, 1], `moves ${moves(outs)}`);
+      const back = outs.find((o) => o.canvas === 1);
+      assert.equal(back.fps, 52);
+    },
+    (c) => {
+      c.ready(-6000);
+      c.steady(3000, 11.4, { mayRaise: true }); // 68%: no raise fits; a trial does
+      c.report(6000, { gpuMs: 12.9, fps: 52 }, { mayRaise: true });
+    },
+  ),
+);
+
+// ── Lowering: the canvas below native only when the frame rate says so ─────
+
+cases.push(
+  makeCase(
+    'lowering without TAA at native: the GPU at 90% with the frame rate held never takes the canvas below native; frames missed take it down after two reports, to where the cost model puts the GPU at the aim (85%)',
+    { scale: 1, minScale: 0.5, step: 0.05, tuneCeiling: 1, ceiling: 1, user: false, taaScale: null, nativePixels: 1920 * 1080 },
+    (outs) => {
+      const at = outs.filter((o) => o.canvas !== null).map((o) => o.now);
+      assert.deepEqual(at, [12_000], `lowered at ${at}`);
+      assert.equal(moves(outs)[0], 0.85);
+    },
+    (c) => {
+      c.ready(-6000);
+      for (let now = 4000; now <= 8000; now += 1000) c.report(now, { gpuMs: 15 * (now % 2000 ? 1.003 : 0.997), fps: 60 });
+      for (let now = 11_000; now <= 12_000; now += 1000) c.report(now, { gpuMs: 15 * (now % 2000 ? 1.003 : 0.997), fps: 52 });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'lowering under TAA from above native: a very heavy reading brings the canvas down to native, not below; then TAA\'s render scale',
+    ddView(1.35),
+    (outs) => {
+      assert.deepEqual(moves(outs), [1], `canvas ${moves(outs)}`);
+      assert.ok(outs.some((o) => o.taa !== null && o.taa < 1), 'then TAA');
+    },
+    (c) => {
+      c.ready(-6000);
+      for (let now = 3000; now <= 4000; now += 1000) c.report(now, { gpuMs: 25 * (now % 2000 ? 1.003 : 0.997), fps: 40 });
+      for (let now = 7000; now <= 8000; now += 1000) c.report(now, { gpuMs: 19 * (now % 2000 ? 1.003 : 0.997), fps: 50 });
+    },
+  ),
+);
+
+// ── 0.1.9 review: what the frame rate says ──────────────────────────────────
+
+cases.push(
+  makeCase(
+    "advice: a user's 135% reading 92% of the budget with 60 fps held (a slow power state) gets no 'slow' advice; frames missed at it do",
+    { ...ddView(1.35), user: true },
+    (outs) => {
+      const advised = outs.filter((o) => o.advice);
+      assert.equal(advised.length, 1);
+      assert.equal(advised[0].advice.kind, 'slow');
+      assert.ok(advised[0].fps < 57, 'only once frames are missed');
+    },
+    (c) => {
+      c.ready(-6000);
+      for (let now = 3000; now <= 12_000; now += 1000) c.report(now, { gpuMs: 15.4 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'play' });
+      for (let now = 13_000; now <= 16_000; now += 1000) c.report(now, { gpuMs: 15.4 * (now % 2000 ? 1.002 : 0.998), fps: 52 }, { context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'GPU power states: a load slow from the start, the scene 65% at native in the fast state reading 91% with 60 fps held: TAA and the canvas stay (the GPU time alone touches neither TAA nor native)',
+    { ...ddView(), nativePixels: 1536 * 864 },
+    (outs) => {
+      assert.equal(moves(outs).length, 0);
+      assert.ok(outs.every((o) => o.taa === null));
+    },
+    (c) => {
+      const gpu = new Gpu({ model: { play: { a: 4.3, b: 4.9 }, menu: { a: 4.3, b: 4.9 } }, state: 'medium', stepUp: null });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 20_000, context: 'menu' });
+      c.run(gpu, { from: 21_000, to: 60_000, context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'the GPU time alone above native is a probe: a GPU that holds itself 92% busy whatever the size reads the same after the canvas comes down, so it goes back up and the GPU time alone lowers nothing more',
+    ddView(1.35),
+    (outs, view) => {
+      assert.deepEqual(moves(outs), [1.1, 1.35], `moves ${moves(outs)}`);
+      assert.equal(view.scale, 1.35);
+    },
+    (c) => {
+      c.ready(-6000);
+      let now = 3000;
+      while (now <= 40_000) {
+        c.report(now, { gpuMs: 15.35 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'play' });
+        now += 1000;
+      }
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'trials: judged on where the GPU time is heading, not on a smoothed reading still short of it: settled readings at 78–80% heading for 81% take the trial back',
+    ddView(),
+    (outs) => {
+      assert.deepEqual(moves(outs), [1.1, 1], `moves ${moves(outs)}`);
+    },
+    (c) => {
+      c.ready(-6000);
+      c.steady(3000, 11.4, { mayRaise: true }); // 68%: a trial
+      // After the move the reading creeps up: each report within 2% of the
+      // one before, each heading over 80%.
+      for (const [now, ms] of [[4000, 11.6], [5000, 12.1], [6000, 12.9], [7000, 13.03], [8000, 13.18], [9000, 13.33]]) {
+        c.report(now, { gpuMs: ms, fps: 60 }, { mayRaise: true });
+      }
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'a capped frame rate (56 fps, CPU-bound): no raise past 75% while the frame rate does not hold, so the first menu after play makes no burst of resizes',
+    ddView(),
+    (outs) => {
+      assert.ok(moves(outs).length <= 1, `moves ${moves(outs)}`);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: DD });
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 20_000, fps: 56 });
+      c.run(gpu, { from: 21_000, to: 140_000, context: 'play', fps: 56 });
+      c.run(gpu, { from: 141_000, to: 160_000, fps: 56 });
+    },
+  ),
+);
+
+// ── 0.1.9 review: play's cost, across sessions ──────────────────────────────
+
+cases.push(
+  makeCase(
+    "contexts: play 1.3x the title's cost, first session: the title raises for itself (play unknown, no trial over 70%); play learns the ratio (an adapter keeps it)",
+    ddView(),
+    (outs) => {
+      assert.ok(moves(outs).length <= 2, `moves ${moves(outs)}`);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: { menu: { a: 2.5, b: 3.0 }, play: { a: 3.25, b: 3.9 } } });
+      c.ready(0);
+      c.playRatio();
+      c.run(gpu, { from: 3000, to: 20_000 });
+      c.run(gpu, { from: 21_000, to: 60_000, context: 'play' });
+      c.run(gpu, { from: 61_000, to: 70_000 });
+      const ratio = c.playRatio();
+      assert.ok(ratio > 1.2 && ratio < 1.4, `ratio ${ratio}`);
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "contexts: the second session, play's ratio seeded (1.3): the title's raise holds play to 75% before play is ever measured; one move",
+    ddView(),
+    (outs) => {
+      assert.equal(moves(outs).length, 1, `moves ${moves(outs)}`);
+      assert.ok(outs.filter((o) => o.context === 'play').every((o) => o.fps >= 59.9));
+    },
+    (c) => {
+      const gpu = new Gpu({ model: { menu: { a: 2.5, b: 3.0 }, play: { a: 3.25, b: 3.9 } } });
+      c.seedPlayRatio(1.3);
+      c.ready(0);
+      c.run(gpu, { from: 3000, to: 20_000 });
+      c.run(gpu, { from: 21_000, to: 60_000, context: 'play' });
+    },
+  ),
+);
+
+// ── 0.1.9 review: bounded moves ─────────────────────────────────────────────
+
+cases.push(
+  makeCase(
+    'bounded moves: no raise while four canvas moves that answered no missed frame lie in the last ten minutes (a take-back is always made, and counts); the failed scale remembered 3, then 6 minutes; a resize does not reset the count',
+    ddView(),
+    (outs) => {
+      const all = outs.filter((o) => o.canvas !== null);
+      let scale = 1;
+      for (const o of all) {
+        if (o.canvas > scale) {
+          const recent = all.filter((m) => m.now < o.now && o.now - m.now < 600_000).length;
+          assert.ok(recent < 4, `raise at ${o.now} with ${recent} moves in the window`);
+        }
+        scale = o.canvas;
+      }
+      assert.ok(all.some((o) => o.now > 600_000 && o.canvas > 1.15), 'raised again after the window');
+      assert.ok(!all.some((o) => o.now > 193_000 && o.now < 600_000), 'nothing in between');
+    },
+    (c) => {
+      c.ready(-6000);
+      let now = 3000;
+      const at = (ms, may = true) => {
+        c.report(now, { gpuMs: ms * (now % 2000 ? 1.003 : 0.997), fps: 60 }, { mayRaise: may });
+        now += 1000;
+      };
+      // A raise to 135%, which reads 85% (over the check line): back; the
+      // same again once the failed scale is forgotten: four counted moves.
+      // Then lots of room (6.0 ms at 100%), and a resize: the next raise
+      // waits for the first move to leave the ten-minute window.
+      const cost = () => (c.view.scale >= 1.3 ? 14.2 : now < 260_000 ? 8.0 : 6.0);
+      while (now < 300_000) at(cost());
+      c.resized(now);
+      while (now < 700_000) at(cost());
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "contexts: play's cost is its peak over five minutes, not its latest reading: a round heavy in the middle (84%) and light at the end (42%) keeps the next menu from raising past what the heavy part allows",
+    ddView(),
+    (outs) => {
+      assert.equal(moves(outs).length, 0, `moves ${moves(outs)}`);
+    },
+    (c) => {
+      c.ready(-6000);
+      let now = 3000;
+      const at = (ms, may, context) => {
+        c.report(now, { gpuMs: ms * (now % 2000 ? 1.003 : 0.997), fps: 60 }, { mayRaise: may, context });
+        now += 1000;
+      };
+      while (now < 40_000) at(9.0, false, 'play');
+      while (now < 70_000) at(14.0, false, 'play');
+      while (now < 90_000) at(7.0, false, 'play');
+      while (now < 120_000) at(8.0, true, 'menu');
+    },
+  ),
+);
+
+// ── Write ───────────────────────────────────────────────────────────────────
+
+const fixture = JSON.parse(readFileSync(FILE, 'utf8'));
+fixture.cases = [...fixture.cases.filter((c) => c.source !== SOURCE), ...cases];
+const text = `${JSON.stringify(fixture, null, 1)}\n`;
+if (process.argv.includes('--check')) {
+  if (readFileSync(FILE, 'utf8') !== text) {
+    console.error('fixtures/tune.json is not what fixtures/gen-tune.mjs writes: run it');
+    process.exit(1);
+  }
+  console.log('fixtures/tune.json is current');
+} else {
+  writeFileSync(FILE, text);
+  console.log(`wrote ${cases.length} generated cases (${fixture.cases.length} in all)`);
+}

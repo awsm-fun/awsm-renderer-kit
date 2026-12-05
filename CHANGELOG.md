@@ -1,5 +1,168 @@
 # Changelog
 
+## 0.1.9
+
+The auto-tuner is no longer fooled by the GPU's power states, chooses the
+scale for play, bounds its own resizes, and speaks for an app that wires
+nothing. Additive for the Rust API. Behaviour changes: GPU time alone no
+longer lowers TAA's render scale or the canvas below native (missed frames
+do); `Tuner.report` without `mayRaise` means "idle" in JS; an app without
+struggling / advice hooks gets a banner.
+
+**Why** (README, "GPU power states"): on an M1 Max the same frozen frame
+reads ~8 ms of GPU time in one page load and ~11 in another, because macOS
+runs the GPU in a slower power state when frames finish early (a Metal
+trace: every pass ~1.35–1.4× slower). 0.1.8 read GPU time as headroom and
+settled the same scene at 110% in one load and 140% in another.
+
+Both twins (`TunePolicy` in the crate, `js/tune.js`), fixture-tested and
+fuzzed against each other:
+
+- **Missed frames are the trouble signal.** Frames missed (under 95% of
+  target) with the GPU over 75%, two reports: any lever, down to where the
+  cost model puts the GPU at 75% (the same fixed-share model as raising: it
+  lands at the aim instead of parking at 80–88%). Without a GPU figure the
+  line is now 95% of target too (was 85%: a weak GPU parked at 53 fps).
+- **The GPU time alone** (over 88%, the frame rate held) moves only a
+  canvas above native, toward native, and as a probe: if the reading does
+  not fall by half of what the pixels predict, the canvas goes back and the
+  GPU time alone lowers nothing more until the next calibration. **Changed:**
+  0.1.8 lowered TAA's render scale and the canvas below native on GPU time
+  alone (two reports over 88%); now that needs missed frames.
+- **Trials.** No raise fits by the figures, the frame rate holds, the GPU
+  reads and is heading under the trial line (75% in play; 80% in a menu,
+  70% while play's cost is unknown): one step up at a good moment if its
+  predicted cost stays under 88% where it is watched (others under their
+  aim). Judged on where the smoothed GPU time is heading (the report before
+  plus the change over the stats' EMA 0.35), once two reports agree within
+  3%; kept within the line, else back at once (missed frames, or no verdict
+  in 20 s, also send it back), the scale failed, no trial for a minute. Two
+  trials at most per calibration, the second only after a kept one or with
+  a slow power state seen.
+- **A slow power state is seen** when a reading is 1.25–1.6× the fastest
+  settled one of the same frame (pixels, TAA scale, context, 5 minutes);
+  the GPU time's lowering above native then waits five reports.
+- **Contexts: the scale is for play.** `TuneContext::{Menu, Play}`. Play's
+  cost is its peak settled reading over 5 minutes at the current size (a
+  heavy round keeps counting), a menu's its latest, each taught only after
+  the context has run 5 s. Every raise (canvas and TAA's render scale) holds
+  play to 75%, a menu to 82% once play's cost is known and the frame rate
+  holds (75% otherwise). Replaces 0.1.8's busy/quiet ratio
+  (`MOMENT_MAX_RATIO` unused; the JS export stays). Play's cost relative to
+  a menu's is learned (`play_ratio`), kept by the adapters across sessions
+  and seeded (`seed_play_ratio`). A raise that play's reading allows waits
+  up to a minute for the next good moment and is made at its first report,
+  with the frame rate held. While the frame rate does not hold, nothing is
+  raised past 75% and no trial is made.
+- **Bounded moves.** Canvas moves that answer no missed frame (raises,
+  trials, take-backs, the GPU time's lowerings) are at most 4 in any 10
+  minutes (Auto clears the count; a resize or mode change does not). A
+  failed scale is remembered 3 minutes, then twice as long each time the
+  same lever fails again (up to 24). A raise that reads over its line twice
+  goes back to exactly where it came from (0.1.8 lowered by a formula).
+- **Advice "slow" needs missed frames** at the user's scale (or the GPU over
+  the whole budget): a slow power state's 92% at 60 fps no longer says "too
+  heavy for 60 fps".
+- Comments: `RAISE_FIXED_SHARE` (0.4) is not resolution-independent work
+  (that is ~1 ms of ~8); it stands for GPU time growing slower than the
+  pixel count (play 8.4 → 11.9 ms for 2.1× the pixels, the title 8.05 →
+  13.8). `RAISE_WARMUP_MS`: the first seconds read light because the GPU is
+  still in the fast state, not because of a fixed cost.
+
+API, all additive unless marked:
+
+- `awsm-renderer-settings` core: `TuneContext` (`from_may_raise`),
+  `TunePolicy::report_in(now, &summary, &view, may_raise, context)`
+  (`report` = `report_in` with `TuneContext::from_may_raise(may_raise)`),
+  `TunePolicy::play_ratio()`, `TunePolicy::seed_play_ratio(Option<f64>)`,
+  `TuneBannerUi` (`text`), `TUNE_BANNER_CSS`. `SettingsStore::reset_keys`
+  also clears `tune_play` / `tune_play:*`.
+- `ui`: `SettingsPanel::tune_in(summary, may_raise: Option<bool>, context:
+  Option<TuneContext>)`, `set_tune_banner(Option<TuneBannerUi>)`,
+  `show_tune_banner(Option<Advice>)`, `set_tune_scene(&str)`,
+  `INPUT_IDLE_MS`, `PLAY_RATIO_TTL_MS`. The panel keeps play's ratio under
+  `<prefix>tune_play[:<scene>]`. **Changed:** `AutoTuneHooks {
+  on_struggling: None }` / `{ on_advice: None }` now shows the banner (was
+  nothing). web-sys features added: `CssStyleSheet`, `Gamepad`,
+  `GamepadButton`, `HtmlHeadElement`, `KeyboardEvent`, `Location`, `Node`,
+  `PointerEvent`, `Storage`, `StyleSheet`, `Touch`, `TouchEvent`,
+  `TouchList`.
+- JS `tune.js`: `TunePolicy.report(now, summary, view, mayRaise, context)`
+  (fifth argument optional), `playRatio()`, `seedPlayRatio(r)`;
+  `Tuner.report(report, mayRaise, context)`; `new Tuner({ banner, scene })`,
+  `tuner.showBanner(kind, detail)`, `tuner.setScene(key)`; exports
+  `contextOf`, `parsePlayRatio`, `INPUT_IDLE_MS`, `PLAY_RATIO_TTL_MS`,
+  `GPU_MENU_AIM`, `TRIAL_KEEP`, `TRIAL_FIRST_KEEP`, `HEAVY_HOLD_REPORTS`,
+  `PROBE_FALL_SHARE`, `FLIP_MIN`, `FLIP_MAX`, `STATS_EMA`, `TRIAL_AGREE`,
+  `TRIAL_WATCH_MS`, `TRIAL_BACKOFF_MS`, `TRIAL_MAX`, `CONTEXT_SETTLE_MS`,
+  `PENDING_TTL_MS`, `MENU_ALONE_MS`, `MOVE_BUDGET`, `MOVE_WINDOW_MS`,
+  `PLAY_RATIO_MIN`, `PLAY_RATIO_MAX`, `FAILED_TTL_MAX_MS`. **Changed:**
+  `NO_TIMING_FPS_SHARE` 0.85 → 0.95. **Changed:** `Tuner.report(msg)` with
+  no `mayRaise` was "always a good moment" (and every reading a menu's); it
+  is now "no input (keys, pointer, wheel, touch, a gamepad) for 3 s and
+  nothing held down", every reading play's. **Changed:** `onAdvice` /
+  `onStruggling` left out show the banner.
+- JS `settings.js`: `settings.prefix()`; `resetKeys` also clears
+  `tune_play` / `tune_play:*`.
+- New file `js/tune-banner.js` (`TuneBanner`, `TUNE_BANNER_UI`,
+  `TUNE_BANNER_CSS`, `bannerText`). `tune.js` loads it with a dynamic
+  `import()` when it first shows the banner, so a page whose copy lacks it
+  still tunes; a project's kit-check flags the missing file until synced.
+- The default banner: out of levers and still under 60 fps (no
+  `onStruggling`), or frames missed at a user's resolution (no `onAdvice`):
+  a `.tune-banner` (`.tune-banner-text` is the polite live region, text set
+  just after it shows; `.tune-banner-actions` with `.tune-banner-action`,
+  `.tune-banner-dismiss` outside it) with Settings / Use Auto and Dismiss;
+  Escape dismisses. Only at a good moment with no input for 3 s and nothing
+  held (an app passing `true` for every report gets none over the action);
+  once a session per kind and page; a queued one is dropped on Auto, a
+  slider move or a mode pick. Styled by the app's CSS like the Settings
+  panel; a zero-specificity default look as a constructed stylesheet
+  (`adoptedStyleSheets`, CSP-safe), a `<style>` where unsupported.
+- `examples/ui-harness`: the Rust panel's auto-tuner without hooks;
+  `harness.banner(kind)`, `harness.tune(gpuMs, fps, mayRaise)`.
+- `fixtures/tune.json`: report steps may carry `context`; new steps
+  `seedPlayRatio` and `playRatio`; generated cases (`"source":
+  "gen-tune.mjs"`, from `fixtures/gen-tune.mjs`, a model GPU with two power
+  states; `scripts/check.sh` checks they are current). 0.1.8 cases changed
+  where 0.1.9 behaves otherwise, each renamed to say so: the 1536x864 case
+  (no trial at 74% while play is unknown; play's 96% at 60 fps brings the
+  canvas toward native by the GPU time alone, a confirmed probe; play's
+  peak holds the menu); the 120 Hz and missing-GPU-figure cases (opening
+  reports mid-play); the dense-display TAA, Auto, mode-change and
+  cost-change cases (their over-budget readings now report 56 fps: 0.1.9
+  lowers TAA only on missed frames; the dense case also has play read light
+  for 7 s before the raises in reverse); the no-GPU case (95% line, holds at
+  58 fps); the play-dearer case (play runs 6 s, long enough to teach); the
+  take-back case (back to 100%, where the raise came from); lowerings land
+  where the cost model says (TAA 0.9 instead of 0.95, and so on).
+
+Migrating (bump the crates' tag to `v0.1.9`, then re-sync `js/`):
+
+- **Dreidel Derby**: nothing to change. Its `tuner.report(msg,
+  canRetune())` keeps the title and results as the menu and the rest as
+  play, so it gains the contexts (its title's depth of field no longer holds
+  play's scale down) and the trials. It passes `onAdvice` and
+  `onStruggling`, so the kit's banner never shows: one message, its own.
+  Optional: `tuner.report(msg, canSwapGraphics(), canRetune() ? 'menu' :
+  'play')` lets a raise worked out in play land at a night's interlude or a
+  pause, if those frames cost what play does. Its first visit learns play's
+  cost relative to the title and keeps it (`tune_play` under its storage
+  prefix); later visits tune the title for play from the start.
+- **simple-multithreaded-c, physics-multithreaded-c** (`tuner.report(msg)`,
+  no hooks): raises now wait for 3 s without input and nothing held; pass
+  `true` for 0.1.8's "any moment". The banner appears (when idle) if the GPU
+  runs out of levers: style `.tune-banner` in the page CSS, or `new Tuner({
+  banner: false })`. Their pages keep play's cost under `<prefix>tune_play`.
+- **The Rust templates** (`settings.tune(summary, true)`, hooks `None`):
+  unchanged raising (`true` stays "any moment"; every report is then a
+  menu's, so after 2 minutes with no play the menu counts as the app);
+  `settings.tune_in(summary, None, None)` for the input-idle default, every
+  report play's. The banner now appears (only with no input for 3 s) when
+  out of levers or frames are missed at a user's resolution:
+  `settings.set_tune_banner(None)` after `auto_tune` to keep them silent, or
+  style `.tune-banner`.
+
 ## 0.1.8
 
 One Resolution row that goes above native, and the auto-tuner in the kit.
