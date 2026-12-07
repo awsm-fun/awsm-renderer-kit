@@ -84,6 +84,17 @@ function makeCase(name, view, want, script) {
       policy.resized(now);
       steps.push({ do: 'resized', now });
     },
+    // The page visible again (or a mode's pipelines compiled).
+    restart(now) {
+      policy.restart(now);
+      steps.push({ do: 'restart', now });
+    },
+    // Whether an adapter may remember the levers now, recorded.
+    startProven() {
+      const proven = policy.startProven();
+      steps.push({ do: 'startProven', expect: proven });
+      return proven;
+    },
     resumeTaa(scale) {
       policy.resumeTaa(scale);
       steps.push({ do: 'resumeTaa', scale });
@@ -276,12 +287,13 @@ cases.push(
 
 cases.push(
   makeCase(
-    'GPU power states: a 50 Hz display (its frame rate never shows 60) raises by the figures only, never a trial; a heavier scene lowers on the frame rate twice, gains nothing, and the levers go back',
+    'GPU power states: a 50 Hz display (its frame rate never shows 60) raises by the figures only, never a trial; a heavier scene lowers on the frame rate once, gains nothing, and the canvas goes back (no other lever is tried)',
     ddView(),
     (outs, view) => {
       const all = moves(outs);
       assert.equal(all[0], 1.35, `moves ${all}`);
-      assert.ok(all.length === 4 && all[1] < 1.35 && all[2] < all[1] && all[3] === 1.35, `two lowerings, then back: ${all}`);
+      assert.ok(all.length === 3 && all[1] < 1.35 && all[2] === 1.35, `one lowering, then back: ${all}`);
+      assert.ok(outs.every((o) => o.taa === null), 'TAA untouched');
       assert.equal(view.scale, 1.35);
     },
     (c) => {
@@ -677,6 +689,223 @@ cases.push(
       c.ready(0);
       // At 50% the frame costs 9.5 ms (57%): room to give back.
       for (let now = 3000; now <= 40_000; now += 1000) c.report(now, { gpuMs: 9.5 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { mayRaise: true });
+    },
+  ),
+);
+
+// ── Browser findings, 2026-12-07: the opening is warm-up ────────────────────
+//
+// Dreidel Derby on the M1 Max at 1512x982 dpr 2 (canvas 3024x1964, TAA at
+// the mode's 67%): every load opened at 53–56 fps with a first GPU reading of
+// ~16.97 ms whatever the scale, and 0.1.9 as it was ratcheted across loads:
+// load 1 lowered TAA to 50% at ~5.5 s and remembered `1.00,0.50`; load 2
+// resumed that, opened just as slow, lowered the canvas to 85% and remembered
+// `0.85,0.50`; load 3 resumed that, opened just as slow, went to 75%. The
+// model: until the GPU steps up (`warmUntil`) every window costs `openMs` at
+// `openFps`; then the frame's own cost in the fast state. Both figures are
+// smoothed as the stats smooth them (EMA 0.35 a window).
+
+const RETINA_NATIVE = 3024 * 1964;
+// The frame in the fast state: ~8 ms at TAA 67% (2.67 M rendered pixels).
+const RETINA = { play: { a: 3.0, b: 1.875 }, menu: { a: 3.0, b: 1.875 } };
+
+const retinaView = (scale = 1) => ({
+  scale,
+  minScale: 0.5,
+  step: 0.05,
+  tuneCeiling: 1,
+  ceiling: 1,
+  user: false,
+  taaScale: 0.67,
+  nativePixels: RETINA_NATIVE,
+});
+
+function warmLoad(c, gpu, { from = 3000, to, warmUntil = 12_000, openMs = 16.97, openFps = 55, context = 'menu', mayRaise = context === 'menu', named = false }) {
+  const budget = 1000 / 60;
+  for (let now = from; now <= to; now += 1000) {
+    const warm = now < warmUntil;
+    const pixels = c.view.nativePixels * c.view.scale * c.view.scale;
+    const ms = warm ? openMs : gpu.cost(context, pixels, c.taa());
+    gpu.ema = gpu.ema === undefined ? ms : gpu.ema + 0.35 * (ms - gpu.ema);
+    gpu.n = (gpu.n ?? 0) + 1;
+    const raw = warm ? openFps : ms <= budget * 0.97 ? 60 : Math.min(60, 1000 / (ms * 1.03));
+    gpu.fps = gpu.fps === undefined ? raw : gpu.fps + 0.35 * (raw - gpu.fps);
+    c.report(now, { gpuMs: gpu.ema * (gpu.n % 2 ? 1.003 : 0.997), fps: gpu.fps }, { mayRaise, context: named ? context : null });
+  }
+}
+
+const lowerings = (outs, view0) => {
+  let scale = view0.scale;
+  let taa = view0.taaScale;
+  const downs = [];
+  for (const o of outs) {
+    if (o.canvas !== null && o.canvas < scale - 1e-9) downs.push({ now: o.now, canvas: o.canvas });
+    if (o.taa !== null && o.taa < taa - 1e-9) downs.push({ now: o.now, taa: o.taa });
+    if (o.canvas !== null) scale = o.canvas;
+    if (o.taa !== null) taa = o.taa;
+  }
+  return downs;
+};
+
+cases.push(
+  makeCase(
+    'the opening is warm-up (load 1 of the 2026-12-07 ratchet): 55 fps and 16.97 ms until the GPU steps up 12 s in lowers nothing, and the start stays provable at the mode\'s own levers',
+    retinaView(),
+    (outs) => {
+      assert.deepEqual(lowerings(outs, retinaView()), [], 'nothing lowered');
+      assert.ok(outs.filter((o) => o.now < 12_000).every((o) => o.fps < 57), 'the opening missed frames');
+    },
+    (c) => {
+      const gpu = new Gpu({ model: RETINA });
+      c.ready(0);
+      warmLoad(c, gpu, { to: 60_000 });
+      c.startProven();
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'a resumed start does not ratchet (load 2 of the 2026-12-07 ratchet): resumed at TAA 50%, the opening as slow as ever (16.97 ms, 55 fps) lowers no lever; once warm, the figures take TAA back up to the mode\'s 67% at a good moment',
+    retinaView(),
+    (outs) => {
+      const view0 = { ...retinaView(), taaScale: 0.5 };
+      assert.deepEqual(lowerings(outs, view0), [], 'nothing lowered');
+      assert.ok(outs.every((o) => o.canvas === null), 'the canvas untouched');
+      const taa = outs.filter((o) => o.taa !== null);
+      assert.ok(taa.length > 0 && taa[0].now >= 14_000, `raised after the warm-up: ${JSON.stringify(taa)}`);
+      assert.equal(taa.at(-1).taa, 0.67);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: RETINA });
+      c.resumeTaa(0.5);
+      c.ready(0);
+      warmLoad(c, gpu, { to: 60_000 });
+      c.startProven();
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'a resumed start does not ratchet (load 3 of the 2026-12-07 ratchet): resumed at the canvas 85% and TAA 50%, the opening slow (55 fps) and play after it (no good moment): no change at all; at the next menu the figures take TAA, then the canvas, back up',
+    retinaView(0.85),
+    (outs, view) => {
+      const view0 = { ...retinaView(0.85), taaScale: 0.5 };
+      assert.deepEqual(lowerings(outs, view0), [], 'nothing lowered');
+      assert.ok(outs.filter((o) => o.now <= 40_000).every((o) => o.canvas === null && o.taa === null), 'no change through the opening and play');
+      assert.ok(outs.some((o) => o.taa !== null), "TAA back up");
+      assert.ok(view.scale > 0.85, `the canvas back up: ${view.scale}`);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: RETINA });
+      c.resumeTaa(0.5);
+      c.ready(0);
+      warmLoad(c, gpu, { to: 40_000, context: 'play', named: true, mayRaise: false });
+      warmLoad(c, gpu, { from: 41_000, to: 120_000 });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'still slow once warm: a frame that misses the budget in the fast state too (20 ms at TAA 67%, 48 fps) lowers once, after the grace (TAA to 50%); the start is proven only once the frame rate has gained and holds',
+    retinaView(),
+    (outs) => {
+      const downs = lowerings(outs, retinaView());
+      assert.equal(downs.length, 1, JSON.stringify(downs));
+      assert.ok(downs[0].now >= 13_000 && downs[0].taa === 0.5, JSON.stringify(downs));
+      assert.ok(outs.every((o) => o.canvas === null), 'the canvas untouched');
+    },
+    (c) => {
+      const gpu = new Gpu({ model: { play: { a: 4, b: 6 }, menu: { a: 4, b: 6 } } });
+      c.ready(0);
+      warmLoad(c, gpu, { to: 13_000, context: 'play', mayRaise: false });
+      assert.equal(c.startProven(), false, 'a lowering awaits its verdict');
+      warmLoad(c, gpu, { from: 14_000, to: 15_000, context: 'play', mayRaise: false });
+      assert.equal(c.startProven(), false, 'still awaits its verdict');
+      // The verdict, 3 s on: the frame rate gained (51 → 58) and holds.
+      warmLoad(c, gpu, { from: 16_000, to: 16_000, context: 'play', mayRaise: false });
+      assert.equal(c.startProven(), true, 'holding at the lowered levers');
+      warmLoad(c, gpu, { from: 17_000, to: 40_000, context: 'play', mayRaise: false });
+      assert.equal(c.startProven(), true);
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'a lowering that does not help goes back: resumed at TAA 50%, the frame stuck at 55 fps and 16.97 ms past the grace (not the pixels); the canvas below native gains nothing and goes back to native, no other lever is tried, and nothing lower is left to remember',
+    retinaView(),
+    (outs, view) => {
+      const all = moves(outs);
+      assert.deepEqual(all, [all[0], 1], `moves ${all}`);
+      assert.ok(all[0] < 1, `down first: ${all}`);
+      assert.ok(outs.every((o) => o.taa === null), 'TAA stays at its resumed 50%');
+      assert.equal(view.scale, 1);
+    },
+    (c) => {
+      const gpu = new Gpu({ model: RETINA });
+      c.resumeTaa(0.5);
+      c.ready(0);
+      warmLoad(c, gpu, { to: 60_000, warmUntil: Infinity, context: 'play', mayRaise: false });
+      assert.equal(c.startProven(), true);
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "the opening's escape hatch: under 30 fps (25) three reports in a row is not warm-up, and lowers in the opening (at the third); the frame rate gains (25 → 45), so it stays",
+    retinaView(),
+    (outs) => {
+      const downs = lowerings(outs, retinaView());
+      assert.ok(downs.length === 1 && downs[0].now === 5000, JSON.stringify(downs));
+      assert.ok(outs.every((o) => o.canvas === null), 'no other lever in the opening (45 fps is over the hatch)');
+    },
+    (c) => {
+      c.ready(0);
+      for (let now = 3000; now <= 11_000; now += 1000) {
+        const low = c.policy.taaScale() !== null;
+        c.report(now, { gpuMs: (low ? 22 : 38) * (now % 2000 ? 1.003 : 0.997), fps: low ? 45 : 25 }, { context: 'play' });
+      }
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'the opening at 35 fps (over the escape hatch) waits for the grace, then lowers on the frame rate as ever',
+    retinaView(),
+    (outs) => {
+      const downs = lowerings(outs, retinaView());
+      assert.ok(downs.length > 0 && downs[0].now === 13_000, JSON.stringify(downs));
+    },
+    (c) => {
+      c.ready(0);
+      for (let now = 3000; now <= 13_000; now += 1000) c.report(now, { gpuMs: 27 * (now % 2000 ? 1.003 : 0.997), fps: 35 }, { context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'back from a hidden tab (restart): its first seconds at 55 fps are warm-up too, and lower nothing; a resize is not a warm-up, and missed frames after it lower as ever',
+    retinaView(),
+    (outs) => {
+      const downs = lowerings(outs, retinaView());
+      assert.ok(downs.length === 1 && downs[0].now === 69_000, JSON.stringify(downs));
+    },
+    (c) => {
+      const gpu = new Gpu({ model: RETINA });
+      c.ready(-12_000);
+      warmLoad(c, gpu, { to: 30_000, warmUntil: 0, context: 'play', mayRaise: false });
+      c.restart(40_000);
+      gpu.ema = undefined;
+      gpu.fps = undefined;
+      warmLoad(c, gpu, { from: 43_000, to: 60_000, warmUntil: 51_000, context: 'play', mayRaise: false });
+      c.resized(65_000);
+      for (let now = 68_000; now <= 72_000; now += 1000) c.report(now, { gpuMs: 16.97 * (now % 2000 ? 1.003 : 0.997), fps: 50 }, { context: 'play' });
     },
   ),
 );

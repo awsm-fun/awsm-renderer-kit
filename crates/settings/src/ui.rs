@@ -132,7 +132,8 @@ pub const INPUT_IDLE_MS: f64 = 3000.0;
 pub const PLAY_RATIO_TTL_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
 
 /// The levers count as settled after this long (ms) without a move, the
-/// frame rate held: remembered as the display's start.
+/// frame rate held and any lowering proven
+/// ([`crate::TunePolicy::start_proven`]): remembered as the display's start.
 pub const START_SAVE_MS: f64 = 30_000.0;
 
 /// The input that makes a moment busy, and what is held down until let go.
@@ -769,6 +770,9 @@ impl SettingsPanel {
     /// higher: a raise is earned by measurement), at the first report (when
     /// the refresh is known): a machine that needed the lowering does not
     /// replay the missed frames each visit. The figures still raise it later.
+    /// Resumed and unchanged, it is not stored again: its 30 days run from
+    /// when a session proved it, so one bad session cannot hold a display
+    /// low for good.
     fn resume_start(&self, summary: &TuneSummary) {
         self.tune_extra.resumed.set(true);
         self.tune_extra.last_change.set(Some(now_ms()));
@@ -806,41 +810,52 @@ impl SettingsPanel {
                 ));
             }
         }
+        *self.tune_extra.saved_start.borrow_mut() = Some(self.start_levers());
     }
 
-    /// Settled (no move for [`START_SAVE_MS`], the frame rate held, the scale
-    /// the tuner's): remembered for this display.
+    /// The levers as a stored start has them: `"<canvas>,<taa or empty>"`.
+    fn start_levers(&self) -> String {
+        let inner = self.inner.borrow();
+        let taa = inner.tuner.as_ref().and_then(|tuner| tuner.taa_scale());
+        format!(
+            "{:.2},{}",
+            inner.tune_view().scale,
+            taa.map_or(String::new(), |t| format!("{t:.2}"))
+        )
+    }
+
+    /// Settled (no move for [`START_SAVE_MS`], the frame rate held, any
+    /// lowering proven, the scale the tuner's): remembered for this display.
     fn remember_start(&self, summary: &TuneSummary) {
-        let view = self.inner.borrow().tune_view();
+        let (view, proven) = {
+            let inner = self.inner.borrow();
+            let proven = inner
+                .tuner
+                .as_ref()
+                .is_some_and(|tuner| tuner.start_proven());
+            (inner.tune_view(), proven)
+        };
         let settled = self
             .tune_extra
             .last_change
             .get()
             .is_some_and(|at| now_ms() - at >= START_SAVE_MS);
         let budget = crate::frame_budget(summary.refresh_ms);
-        let holding = summary.fps.is_some_and(|fps| fps >= 1000.0 / budget * 0.95);
-        if view.user || !settled || !holding {
+        let holding = summary
+            .fps
+            .is_some_and(|fps| fps >= 1000.0 / budget * crate::tune::FPS_MISS_SHARE);
+        if view.user || !settled || !holding || !proven {
             return;
         }
-        let taa = self
-            .inner
-            .borrow()
-            .tuner
-            .as_ref()
-            .and_then(|tuner| tuner.taa_scale());
-        let value = format!(
-            "{:.2},{},{budget:.2}",
-            view.scale,
-            taa.map_or(String::new(), |t| format!("{t:.2}"))
-        );
-        if self.tune_extra.saved_start.borrow().as_deref() == Some(value.as_str()) {
+        let levers = self.start_levers();
+        if self.tune_extra.saved_start.borrow().as_deref() == Some(levers.as_str()) {
             return;
         }
         awsm_renderer_kit_web::storage::set(
             &self.start_key(),
-            &format!("{value},{}", js_sys::Date::now()),
+            &format!("{levers},{budget:.2},{}", js_sys::Date::now()),
         );
-        *self.tune_extra.saved_start.borrow_mut() = Some(value);
+        *self.tune_extra.saved_start.borrow_mut() = Some(levers);
     }
 
     /// Auto: every remembered start goes.

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { GPU_AIM, TunePolicy, Tuner, frameBudget, frameInterval } from '../tune.js';
+import { GPU_AIM, OPENING_GRACE_MS, TunePolicy, Tuner, frameBudget, frameInterval } from '../tune.js';
 
 const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../fixtures/tune.json', import.meta.url)), 'utf8'));
 
@@ -20,6 +20,8 @@ test('sequences match the fixture', () => {
     c.steps.forEach((step, index) => {
       const at = `${c.name} step ${index}`;
       if (step.do === 'ready') policy.ready(step.now);
+      else if (step.do === 'restart') policy.restart(step.now);
+      else if (step.do === 'startProven') assert.equal(policy.startProven(), step.expect, `${at} startProven`);
       else if (step.do === 'resized') policy.resized(step.now);
       else if (step.do === 'userChose') policy.userChose(step.now);
       else if (step.do === 'seedPlayRatio') policy.seedPlayRatio(step.ratio);
@@ -132,10 +134,14 @@ function makeTuner(settings) {
   // Real GPU readings never repeat to the bit (a repeat is stale): ±0.1%.
   let n = 0;
   const jitter = (ms) => (ms === null || ms === undefined ? ms : ms * ((n += 1) % 2 ? 1.001 : 0.999));
+  // From the end of the opening grace on (0.1.9: before it, missed frames
+  // are warm-up's). `summary` may be a function of the Settings and the
+  // messages posted (a frame rate that follows the levers).
   const feed = (count, summary, mayRaise = false) => {
     for (let i = 0; i < count; i++) {
-      now = Math.max(now + 1000, 10_000);
-      tuner.report({ summary: { refreshMs: 16.67, ...summary, gpuMs: jitter(summary.gpuMs) } }, mayRaise);
+      now = Math.max(now + 1000, OPENING_GRACE_MS);
+      const s = typeof summary === 'function' ? summary(settings, posted) : summary;
+      tuner.report({ summary: { refreshMs: 16.67, ...s, gpuMs: jitter(s.gpuMs) } }, mayRaise);
     }
   };
   return { tuner, posted, fired, advice, feed, setNow: (t) => (now = t) };
@@ -174,7 +180,8 @@ test('GPU over budget but the frame rate holds: never fires', () => {
 test('TAA: its render scale goes down to 50% first (a taa-scale message), then it fires', () => {
   const settings = fakeSettings({ taaScale: 0.67 });
   const { feed, fired, posted } = makeTuner(settings);
-  feed(40, { gpuMs: 25, fps: 40 });
+  // The lowering gains some frame rate (it is the pixels), not enough.
+  feed(40, (_, posted) => (posted.length ? { gpuMs: 22, fps: 44 } : { gpuMs: 25, fps: 40 }));
   assert.deepEqual(posted.at(-1), { type: 'taa-scale', scale: 0.5 });
   assert.equal(fired.length, 1);
 });
@@ -182,7 +189,8 @@ test('TAA: its render scale goes down to 50% first (a taa-scale message), then i
 test('the phone end to end: tuned down from its 60% start, then fires', () => {
   const settings = fakeSettings({ scale: 0.6, taaScale: null });
   const { feed, fired } = makeTuner(settings);
-  feed(20, { refreshMs: 40, gpuMs: null, fps: 25 });
+  // 25 fps at 60%, 30 at 50%: each lowering gains some, not enough.
+  feed(20, (s) => ({ refreshMs: 40, gpuMs: null, fps: s.scale > 0.55 ? 25 : 30 }));
   assert.equal(settings.scale, 0.5);
   assert.equal(fired.length, 1);
 });
@@ -284,6 +292,7 @@ test('no mayRaise: raises only after INPUT_IDLE_MS without input', () => {
   }
 });
 
+// 0.1.9: the adapter's reports start after the opening grace.
 function bannerTuner(options) {
   const shown = [];
   const settings = fakeSettings({ taaScale: null });
@@ -299,7 +308,7 @@ function bannerTuner(options) {
   tuner.ready();
   const feed = (count, mayRaise) => {
     for (let i = 0; i < count; i++) {
-      now = Math.max(now + 1000, 10_000);
+      now = Math.max(now + 1000, OPENING_GRACE_MS);
       tuner.report({ summary: { gpuMs: 25 * (i % 2 ? 1.001 : 0.999), fps: 40, refreshMs: 16.67 } }, mayRaise);
     }
   };
@@ -507,6 +516,85 @@ test('a remembered start never starts higher than the default, and Auto forgets 
     assert.equal(rig.state.scale, 1, 'not above the default from memory');
     rig.tuner.recalibrate();
     assert.equal(rig.stored.size, 0, 'Auto forgets');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+// ── Browser findings, 2026-12-07: the opening is warm-up, not cost ───────────
+//
+// Dreidel Derby, M1 Max, 1512x982 dpr 2: every load opened at ~55 fps reading
+// ~16.97 ms whatever the scale, and the remembered start ratcheted down a step
+// a load (1.00,0.50 → 0.85,0.50 → 0.75,0.50). The rig's frame: 16.97 ms at
+// 55 fps until the GPU steps up 12 s in; then 3 + 1.875 × MP × taa² ms (8 ms
+// at TAA 67%) at 60 fps.
+function warmLoad(rig, { to = 60_000, mayRaise = false, warmUntil = 12_000 } = {}) {
+  for (let t = 1000; t <= to; t += 1000) {
+    const taa = rig.state.posted.at(-1)?.scale ?? rig.state.taaScale;
+    const ms = t < warmUntil ? 16.97 : 3 + (1.875 * 3024 * 1964 * rig.state.scale ** 2 * taa ** 2) / 1e6;
+    rig.report(t, { gpuMs: ms * (t % 2000 ? 1.002 : 0.998), fps: t < warmUntil ? 55 : 60 }, mayRaise);
+  }
+}
+
+const START_KEY = 'dd_tune_start:1512x982@2';
+
+test('the 2026-12-07 ratchet: a slow opening lowers nothing and remembers nothing lower', () => {
+  try {
+    const one = startRig();
+    warmLoad(one);
+    assert.deepEqual(one.state.posted, [], 'TAA untouched');
+    assert.equal(one.state.scale, 1, 'the canvas untouched');
+    const [canvas, taa] = one.stored.get(START_KEY).split(',');
+    assert.deepEqual([canvas, taa], ['1.00', ''], 'the start remembered is the default');
+    // The next load from it: nothing to resume, nothing lowered.
+    const two = startRig({ stored: new Map(one.stored) });
+    warmLoad(two);
+    assert.deepEqual(two.state.posted, []);
+    assert.equal(two.state.scale, 1);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test('a start remembered before the fix (TAA 50%) resumes, does not ratchet, and the figures take it back up', () => {
+  try {
+    const stored = new Map([[START_KEY, `1.00,0.50,16.67,${Date.now()}`]]);
+    const rig = startRig({ stored });
+    warmLoad(rig, { mayRaise: true });
+    assert.deepEqual(rig.state.posted[0], { type: 'taa-scale', scale: 0.5 }, 'resumed');
+    assert.ok(rig.state.posted.slice(1).every((m) => m.scale > 0.5), `never lower: ${JSON.stringify(rig.state.posted)}`);
+    assert.equal(rig.state.posted.at(-1).scale, 0.67, 'back at the mode\'s own');
+    assert.equal(rig.state.scale, 1, 'the canvas untouched');
+    assert.equal(rig.stored.get(START_KEY).split(',')[1], '0.67', 'the raised start remembered');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test('a resumed start (85%, TAA 50%) with a slow opening and no good moment: no change, and not stored again (its 30 days run on)', () => {
+  try {
+    const value = `0.85,0.50,16.67,${Date.now() - 86_400_000}`;
+    const rig = startRig({ stored: new Map([[START_KEY, value]]) });
+    warmLoad(rig, { to: 90_000 });
+    assert.deepEqual(rig.state.posted, [{ type: 'taa-scale', scale: 0.5 }], 'only the resume');
+    assert.equal(rig.state.scale, 0.85);
+    assert.equal(rig.stored.get(START_KEY), value, 'the same start, the same time');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test('a lowering is remembered only once proven: a frame still over budget once warm lowers TAA, gains, holds, and is stored', () => {
+  try {
+    const rig = startRig();
+    // 20 ms at TAA 67% (48 fps); at 50%, 12.9 ms and 60 fps.
+    for (let t = 1000; t <= 60_000; t += 1000) {
+      const low = rig.state.posted.length > 0;
+      const warm = t < 12_000;
+      rig.report(t, { gpuMs: (warm ? 16.97 : low ? 12.9 : 20) * (t % 2000 ? 1.002 : 0.998), fps: warm ? 55 : low ? 60 : 48 });
+    }
+    assert.deepEqual(rig.state.posted, [{ type: 'taa-scale', scale: 0.5 }]);
+    assert.equal(rig.stored.get(START_KEY).split(',').slice(0, 2).join(','), '1.00,0.50');
   } finally {
     delete globalThis.localStorage;
   }
