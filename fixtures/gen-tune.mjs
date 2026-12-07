@@ -1005,7 +1005,7 @@ cases.push(
 
 cases.push(
   makeCase(
-    'a temporary cap (a 30 fps low-power mode, no GPU timing) never turns tuning off for good: the lowering gains nothing and goes back, and missed frames move nothing for 3 minutes, then are tried once more (back again, 6 minutes)',
+    'a temporary cap (a 30 fps low-power mode, no GPU timing) never turns tuning off for good: the lowering gains nothing and goes back, and missed frames move nothing for 3 minutes, then are tried once more (back again, 6 minutes); the levers do not help, so the last resort fires once, 8 reports after the first take-back (an app\'s lighter graphics are a fair answer to a 30 fps cap)',
     retinaView(),
     (outs) => {
       const taa = outs.filter((o) => o.taa !== null);
@@ -1013,10 +1013,46 @@ cases.push(
       assert.equal(downs.length, 2, JSON.stringify(taa));
       assert.ok(downs[1] - downs[0] >= 180_000 && downs[1] - downs[0] < 200_000, JSON.stringify(downs));
       assert.equal(taa.at(-1).taa, 0.67, 'back each time');
+      const struggles = outs.filter((o) => o.struggling).map((o) => o.now);
+      assert.deepEqual(struggles, [taa[1].now + 10_000], 'once, 8 judged reports after the take-back');
     },
     (c) => {
       c.ready(-30_000);
       for (let now = 3000; now <= 400_000; now += 1000) c.report(now, { gpuMs: null, fps: 30 * (now % 2000 ? 1.002 : 0.998) }, { context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "the levers do not help (the game's own case: the canvas at its floor, TAA at 100%, 25 ms and 40 fps whatever the scale): TAA's lowering after the grace gains nothing and goes back; 8 reports under 48 fps later the last resort fires, once, TAA left at 100% (the old descent reached TAA's floor and fired there)",
+    { ...retinaView(0.5), taaScale: 1 },
+    (outs) => {
+      const taa = outs.filter((o) => o.taa !== null).map((o) => o.taa);
+      assert.deepEqual(taa, [0.5, 1], `down, back: ${taa}`);
+      const struggles = outs.filter((o) => o.struggling).map((o) => o.now);
+      assert.equal(struggles.length, 1, `once: ${struggles}`);
+      assert.ok(struggles[0] >= 12_000 + 8000 && struggles[0] <= 12_000 + 20_000, `within ~20 s of the grace: ${struggles}`);
+    },
+    (c) => {
+      c.ready(0);
+      for (let now = 3000; now <= 90_000; now += 1000) c.report(now, { gpuMs: 25 * (now % 2000 ? 1.001 : 0.999), fps: 40 }, { context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'the levers do not help, but a brief hitch is not a struggle: after the take-back the frame rate holds, then dips under 48 fps for 5 reports, then holds again: no last resort',
+    retinaView(),
+    (outs) => {
+      assert.ok(outs.some((o) => o.taa !== null && o.taa < 0.67), 'a lowering was tried');
+      assert.equal(outs.filter((o) => o.struggling).length, 0);
+    },
+    (c) => {
+      c.ready(-30_000);
+      const fps = (now) => (now < 8000 ? 50 : now < 30_000 ? 60 : now < 35_000 ? 40 : 60);
+      for (let now = 3000; now <= 60_000; now += 1000) c.report(now, { gpuMs: 15 * (now % 2000 ? 1.001 : 0.999), fps: fps(now) }, { context: 'play' });
     },
   ),
 );

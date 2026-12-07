@@ -170,6 +170,17 @@ step the GPU up; the same frame ~11 ms vs ~8), not pixel cost.
   where the last resort fired (`TunePolicy::floor_start()` /
   `floorStart()`): a device that never reaches 57 fps no longer replays its
   descent every load.
+- **The last resort when the levers do not help.** A lowering that gained
+  nothing goes back (above), so a device whose frame rate does not respond
+  never reached the floor and never fired `on_struggling` / `onStruggling`
+  (Dreidel Derby's own test: no Lite switch after 120 s). Now, after such a
+  take-back, the frame rate under `STRUGGLE_FPS_SHARE` (48 fps) for
+  `STRUGGLE_REPORTS` (8) reports in a row fires it, once, with the levers
+  left where they are (the game's model: 13 s after the grace; the old
+  descent took about as long). A fixed 30 fps cap fires it too (accepted:
+  lighter graphics answer it); 50 fps at 50 Hz and a 5-report dip do not.
+  `floor_start` is set only by a firing at the floor. Cleared by a proven
+  lowering, a resize, a mode or a cost change.
 - **A resumed start does not ratchet, and expires.** Its opening is the
   grace's like any other; it is not a failed scale, so the figures (TAA's
   lever first, then the canvas) and trials take it back up. Resumed and
@@ -191,14 +202,16 @@ step the GPU up; the same frame ~11 ms vs ~8), not pixel cost.
   counter-checked, lowered again, proven), a lowering that helps on a
   falling baseline (with and without GPU timing), one that does not (back,
   frozen until the rate holds, lowered for again later), a 30 fps cap
-  (tried again after 3 minutes), one lowering that fixes the frame outright
+  (tried again after 3 minutes; the last resort fires once), the levers
+  not helping at the floor (the game's case: fires, TAA left at 100%), a
+  brief dip after a take-back (no last resort), one lowering that fixes the frame outright
   (no second), no verdict in another context, the escape hatch (25 fps:
   lowered at the third report) and 40 fps (waits for the grace), a
   restart's grace and a resize's none. New fixture steps `restart` and
   `startProven`. Hand cases changed with the rules: "TAA Quality on a dense
   display" gains frame rate at each lowering (50 → 54 → 56 fps) and reports
   every second; "no GPU timing, a capped frame rate" goes back after one
-  lowering; it and "a GPU figure missing" are set mid-session (`ready` 30 s
+  lowering and then fires the last resort; it and "a GPU figure missing" are set mid-session (`ready` 30 s
   before). JS adapter tests run through the opening and the counter-check.
 
 API, all additive unless marked:

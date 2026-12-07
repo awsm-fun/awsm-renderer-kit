@@ -652,9 +652,20 @@ a relative figure, comparable only within one power state of the GPU
   may be a slow power state. "Sharper": under 62% with 15% more scale to
   gain, at a good moment.
 - **The last resort**: every lever at its floor (canvas and TAA at 50%) and
-  the frame still missing the budget for 8 reports in a row:
-  `onStruggling({ gpuMs, fps, budget })`, once (Dreidel Derby switches to
-  Lite graphics). An app that changes what a frame costs (lighter graphics,
+  the frame still missing the budget for 8 reports in a row, **or** (0.1.9)
+  a lowering on missed frames that gained nothing has gone back and the
+  frame rate stays under 48 fps (80% of the target) for 8 reports in a row,
+  the levers left where they are (lowering does not help: a CPU-bound
+  phone, a frame too slow at any scale; in Dreidel Derby's model 13 s after
+  the opening grace, where the old descent to the floor took about as
+  long): `onStruggling({ gpuMs, fps, budget })`, once (Dreidel Derby
+  switches to Lite graphics). A fixed 30 fps cap (a low-power mode) fires
+  it too, by design: lighter graphics are a fair answer there; a 50 Hz
+  display at 50 fps does not. A 5-report dip does not. The default banner
+  says the same for both ("can't hold a steady 60 fps here … a lighter
+  anti-aliasing mode may help"). Only a firing at the floor is a floor
+  start (`floor_start`): with the levers not lowered there is nothing to
+  remember. An app that changes what a frame costs (lighter graphics,
   another kind of scene) calls `tuner.costChanged()` /
   `SettingsPanel::cost_changed()`: the model and the failed scales are
   forgotten, the canvas goes back to the default and TAA to the mode's own
@@ -786,6 +797,9 @@ new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
 - After a lowering that gains nothing, a scene that turns genuinely too
   heavy is not lowered for until the cap clears (3 held reports, or 3
   minutes, doubling).
+- A CPU-bound device whose GPU reads under 75% is never lowered for (missed
+  frames lower only with the GPU busy), so its last resort never fires
+  either; without GPU timing the frame rate alone lowers, and it fires.
 
 ## GPU power states
 

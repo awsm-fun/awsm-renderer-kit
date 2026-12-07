@@ -94,6 +94,15 @@
 //! - **The last resort's floor** ([`TunePolicy::floor_start`]): a device
 //!   that never reaches the rate settles where every lever was tried; an
 //!   adapter may remember that as the start without the rate holding.
+//! - **The last resort when the levers do not help.** After a lowering
+//!   that gained nothing went back, the frame rate under
+//!   [`STRUGGLE_FPS_SHARE`] (48 fps) for [`STRUGGLE_REPORTS`] reports in a
+//!   row fires the last resort too (once, as ever), the levers where they
+//!   are: a CPU-bound device, a frame too slow for any scale. A fixed 30 fps
+//!   cap (a low-power mode) fires it as well: the app's lighter graphics
+//!   are a fair answer there; a 50 Hz display at 50 fps does not. Not a
+//!   floor start ([`TunePolicy::floor_start`] stays `None`): nothing was
+//!   lowered to remember.
 //! - **Raise** when the cost at the raised scale, predicted with
 //!   [`RAISE_FIXED_SHARE`] (how much slower than the pixel count the cost
 //!   grows; a measured pair's share once there is one), keeps every context
@@ -651,6 +660,9 @@ pub struct TunePolicy {
     /// The levers at which the last resort fired (canvas, TAA): a start an
     /// adapter may remember without the frame rate holding.
     floor: Option<(f64, Option<f64>)>,
+    /// A lowering on missed frames gained nothing (since the last resize or
+    /// calibration): the last resort may fire with the levers where they are.
+    no_gain: bool,
     /// The first judged report (for [`MENU_ALONE_MS`]).
     first_at: Option<f64>,
     /// A report in play has come.
@@ -854,6 +866,7 @@ impl TunePolicy {
         self.failed_taa = None;
         self.rate_capped = false;
         self.caps = 0;
+        self.no_gain = false;
         self.check = None;
         self.gpu_probe = None;
         self.gpu_lowering_off = false;
@@ -895,6 +908,7 @@ impl TunePolicy {
         self.gpu_lowering_off = false;
         self.rate_capped = false;
         self.caps = 0;
+        self.no_gain = false;
         self.rejudge(now);
     }
 
@@ -1063,6 +1077,7 @@ impl TunePolicy {
                     self.probe = None;
                     self.over_count = 0;
                     self.cap_rate(now);
+                    self.no_gain = true;
                     self.restore(probe.before, view, taa, now, &mut out);
                     return out;
                 }
@@ -1459,6 +1474,7 @@ impl TunePolicy {
     /// has had no counter-check this grace, counter-checked.
     fn settle(&mut self, probe: Probe) {
         self.probe = None;
+        self.no_gain = false;
         if probe.early && !self.rechecked {
             self.recheck = Some(Recheck {
                 origin: probe.origin,
@@ -2016,7 +2032,15 @@ impl TunePolicy {
             (Some(fps), Some(gpu)) => gpu > budget && fps < target * STRUGGLE_FPS_SHARE_TIMED,
             (None, _) => false,
         };
-        self.struggle_count = if at_floor && missing {
+        // The levers do not help (a lowering gained nothing and went back):
+        // the frame rate under STRUGGLE_FPS_SHARE is the last resort's too,
+        // the levers where they are, the GPU figure and the cap aside (a
+        // CPU-bound phone, a 30 fps cap; not a 50 Hz display at 50 fps).
+        let unhelped = self.no_gain
+            && summary
+                .fps
+                .is_some_and(|fps| fps < target * STRUGGLE_FPS_SHARE);
+        self.struggle_count = if (at_floor && missing) || unhelped {
             self.struggle_count + 1
         } else {
             0
@@ -2025,7 +2049,9 @@ impl TunePolicy {
             return None;
         }
         self.struggled = true;
-        self.floor = Some((view.scale, taa));
+        if at_floor {
+            self.floor = Some((view.scale, taa));
+        }
         Some(Struggle {
             gpu_ms: summary.gpu_ms,
             fps: summary.fps,

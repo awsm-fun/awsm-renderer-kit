@@ -81,7 +81,9 @@
 // `proof` above. A resolution the user chose
 // is never moved: `onAdvice` hears if frames are missed at it (or it has room
 // for much more), once per choice. Every lever at its floor and still too
-// slow for 8 reports: `onStruggling`, once (an app's last resort, such as
+// slow for 8 reports, or a lowering that gained nothing gone back and the
+// frame rate under 48 fps for 8 reports (the levers do not help: a CPU-bound
+// device, a 30 fps cap): `onStruggling`, once (an app's last resort, such as
 // lighter graphics). Without those hooks the kit's banner (tune-banner.js)
 // says so.
 //
@@ -248,7 +250,8 @@ export class TunePolicy {
   #cappedTtl = 0;
   #caps = 0;
   #holdCount = 0; // reports in a row with the frame rate held
-  #floor = null; // { canvas, taa }: where the last resort fired
+  #floor = null; // { canvas, taa }: where the last resort fired at the floor
+  #noGain = false; // a lowering gained nothing: the last resort may fire with the levers where they are
   #firstAt = null; // the first judged report (MENU_ALONE_MS)
   #playSeen = false; // a report in play has come
   #contextSince = null; // { context, at }: the context of the report before, and since when
@@ -362,6 +365,7 @@ export class TunePolicy {
     this.#failedTaa = null;
     this.#rateCapped = false;
     this.#caps = 0;
+    this.#noGain = false;
     this.#check = null;
     this.#gpuProbe = null;
     this.#gpuLoweringOff = false;
@@ -399,6 +403,7 @@ export class TunePolicy {
     this.#gpuLoweringOff = false;
     this.#rateCapped = false;
     this.#caps = 0;
+    this.#noGain = false;
     this.#rejudge(now);
   }
 
@@ -492,6 +497,7 @@ export class TunePolicy {
           this.#probe = null;
           this.#overCount = 0;
           this.#capRate(now);
+          this.#noGain = true;
           this.#restore(probe.before, view, taa, now, out);
           return out;
         }
@@ -763,6 +769,7 @@ export class TunePolicy {
   // counter-check this grace, counter-checked.
   #settle(probe) {
     this.#probe = null;
+    this.#noGain = false;
     if (probe.early && !this.#rechecked) this.#recheck = { origin: probe.origin, backAt: null, context: probe.context };
   }
 
@@ -1100,10 +1107,14 @@ export class TunePolicy {
           ? !this.#rateCapped && fps < target * STRUGGLE_FPS_SHARE
           : gpu > budget && fps < target * STRUGGLE_FPS_SHARE_TIMED;
     }
-    this.#struggleCount = atFloor && missing ? this.#struggleCount + 1 : 0;
+    // The levers do not help (a lowering gained nothing and went back): the
+    // frame rate under STRUGGLE_FPS_SHARE is the last resort's too, the levers
+    // where they are (a CPU-bound phone, a 30 fps cap; not 50 fps at 50 Hz).
+    const unhelped = this.#noGain && fps !== null && fps < target * STRUGGLE_FPS_SHARE;
+    this.#struggleCount = (atFloor && missing) || unhelped ? this.#struggleCount + 1 : 0;
     if (this.#struggleCount < STRUGGLE_REPORTS) return null;
     this.#struggled = true;
-    this.#floor = { canvas: view.scale, taa };
+    if (atFloor) this.#floor = { canvas: view.scale, taa };
     return { gpuMs: gpu, fps, budget };
   }
 
