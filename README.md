@@ -10,7 +10,7 @@ app used to copy by hand, in one place:
 | `awsm-renderer-kit-web` (crate, internal) | localStorage, URL flags, `postMessage` and DOM helpers both crates share |
 | `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `tune.js`, `tune-banner.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
 
-Built for awsm-renderer **0.46.0**. MIT OR Apache-2.0.
+Built for awsm-renderer **0.47.0**. MIT OR Apache-2.0.
 
 Contents: [The shape](#the-shape) · [API](#api) · [Protocol](#protocol) ·
 [Depending on it](#depending-on-it) · [How to adopt](#how-to-adopt) ·
@@ -93,7 +93,12 @@ Core:
 
 `scene` feature: `scene_anti_aliasing(&AntiAliasing) -> AntiAliasingConfig`, so
 a scene load keeps the app's mode (`scene.post_process.anti_aliasing = …`
-before `load_scene_for_player`).
+before `load_scene_for_player`). It is the scene loader's
+`anti_aliasing_to_scene` (awsm-renderer 0.47), so **the `scene` feature
+pulls in `awsm-renderer-scene-loader`** (with no default features: no LOD
+baking) and what it depends on (the glTF loader, the Basis transcoder,
+materials, meshgen, particles, curves, glb-export). An app that loads scenes depends on
+it already; one that only wants `scene_anti_aliasing` gets it too.
 
 `web` feature (page side): `SettingsStore::new(prefix)` with
 `with_reset_keys(..)`, `with_legacy_aa_keys(..)`, `res_scale` /

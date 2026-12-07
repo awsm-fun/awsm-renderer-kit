@@ -109,11 +109,16 @@ impl StatsCollector {
     }
 }
 
+/// The tiers are ordered, each a superset of the one before: ranked by
+/// comparison, not by naming each variant, so a tier a later renderer adds
+/// (the enum may become `#[non_exhaustive]`) ranks with the one it extends.
 fn tier_rank(tier: TimingTier) -> u8 {
-    match tier {
-        TimingTier::Off => 0,
-        TimingTier::Frame => 1,
-        TimingTier::SubFrame => 2,
+    if tier >= TimingTier::SubFrame {
+        2
+    } else if tier >= TimingTier::Frame {
+        1
+    } else {
+        0
     }
 }
 

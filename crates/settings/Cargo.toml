@@ -13,7 +13,7 @@ rust-version.workspace = true
 renderer = ["dep:awsm-renderer", "dep:awsm-renderer-kit-web", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys"]
 # `scene_anti_aliasing`: the renderer's mode as a scene file's
 # `post_process.anti_aliasing`, so a scene load keeps the app's choice.
-scene = ["renderer", "dep:awsm-renderer-scene"]
+scene = ["renderer", "dep:awsm-renderer-scene", "dep:awsm-renderer-scene-loader"]
 # Page side: `SettingsStore` (localStorage, `?reset`, `?aa=`), the canvas
 # resize observer.
 web = ["dep:awsm-renderer-kit-web", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
@@ -25,6 +25,7 @@ serde.workspace = true
 
 awsm-renderer = { workspace = true, optional = true }
 awsm-renderer-scene = { workspace = true, optional = true }
+awsm-renderer-scene-loader = { workspace = true, optional = true }
 awsm-renderer-kit-web = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }

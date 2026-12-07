@@ -214,6 +214,17 @@ step the GPU up; the same frame ~11 ms vs ~8), not pixel cost.
   lowering and then fires the last resort; it and "a GPU figure missing" are set mid-session (`ready` 30 s
   before). JS adapter tests run through the opening and the counter-check.
 
+Needs awsm-renderer 0.47.0 (was 0.46.9). `scene_anti_aliasing` is now the
+scene loader's `anti_aliasing_to_scene`: 0.47 makes `TaaBloomSource`,
+`TaaDisocclusion` and `TaaDofOrder` `#[non_exhaustive]` and adds
+`TaaBloomSource::Stabilized` (the default), which the kit's own exhaustive
+match could not compile against; the loader is the one place that names the
+variants. It also carries TAA's tuning across (the kit's modes keep the
+default, so nothing changes for them). The `scene` feature now depends on
+`awsm-renderer-scene-loader` (no default features). The stats crate ranks
+the renderer's `TimingTier` by comparison rather than naming its variants,
+so a tier a later renderer adds cannot break it.
+
 API, all additive unless marked:
 
 - `awsm-renderer-settings` core: `TuneContext` (`from_may_raise`),
