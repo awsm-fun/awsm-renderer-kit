@@ -307,12 +307,14 @@ cases.push(
 
 cases.push(
   makeCase(
-    "GPU power states: a weak GPU that cannot hold native (45 ms at 100%, 22 fps) steps down at once, TAA to its floor first, then the canvas below native on missed frames only (never on the GPU time alone); never a raise or a trial back up, the title's lighter readings included",
+    "GPU power states: a weak GPU that cannot hold native (45 ms at 100%, 22 fps) steps down at once (under 36 fps: not counter-checked), TAA to its floor first, then the canvas below native on missed frames only (never on the GPU time alone); busier play lowers the canvas 22 s in, early, so the next good moment counter-checks it (back to native), play misses frames again and lowers it again; no raise or trial past native, the title's lighter readings included",
     { scale: 1, minScale: 0.5, step: 0.05, tuneCeiling: 1.15, ceiling: 2, user: false, taaScale: 1, nativePixels: 1920 * 1080 },
-    (outs) => {
+    (outs, view) => {
       const all = moves(outs);
-      assert.ok(all.length > 0 && all.every((s) => s < 1), `canvas moves ${all}`);
-      for (let i = 1; i < all.length; i++) assert.ok(all[i] < all[i - 1], `never up: ${all}`);
+      assert.ok(all.length > 0 && all.every((s) => s <= 1), `canvas moves ${all}`);
+      assert.equal(all.filter((s) => s === 1).length, 1, `one counter-check back to native: ${all}`);
+      assert.equal(outs.find((o) => o.canvas === 1).context, 'menu', 'at a good moment');
+      assert.ok(view.scale < 1, `lowered again in play: ${all}`);
       const taa = outs.filter((o) => o.taa !== null).map((o) => o.taa);
       for (let i = 1; i < taa.length; i++) assert.ok(taa[i] < taa[i - 1], `TAA never up: ${taa}`);
       assert.ok(outs.findIndex((o) => o.taa !== null) <= 2, 'promptly');
@@ -325,6 +327,8 @@ cases.push(
       c.run(gpu, { from: 21_000, to: 60_000, context: 'play', scene: () => 1.3 });
       // The title: lighter, a good moment.
       c.run(gpu, { from: 61_000, to: 100_000, context: 'menu' });
+      // Busier play again.
+      c.run(gpu, { from: 101_000, to: 140_000, context: 'play', scene: () => 1.3 });
     },
   ),
 );
@@ -437,9 +441,10 @@ cases.push(
       assert.ok(outs.some((o) => o.taa !== null && o.taa < 1), 'then TAA');
     },
     (c) => {
-      c.ready(-12_000);
+      c.ready(-30_000);
       for (let now = 3000; now <= 4000; now += 1000) c.report(now, { gpuMs: 25 * (now % 2000 ? 1.003 : 0.997), fps: 40 });
-      for (let now = 7000; now <= 8000; now += 1000) c.report(now, { gpuMs: 19 * (now % 2000 ? 1.003 : 0.997), fps: 50 });
+      // A report a second, the smoothed figures following the lowering to 50 fps, still short.
+      for (const [now, gpuMs, fps] of [[5000, 22.5, 44], [6000, 20.5, 47.5], [7000, 19.4, 49.2], [8000, 19, 50]]) c.report(now, { gpuMs, fps });
     },
   ),
 );
@@ -809,12 +814,15 @@ cases.push(
 
 cases.push(
   makeCase(
-    'still slow once warm: a frame that misses the budget in the fast state too (20 ms at TAA 67%, 48 fps) lowers once, after the grace (TAA to 50%); the start is proven only once the frame rate has gained and holds',
+    'still slow once warm: a frame that misses the budget in the fast state too (20 ms at TAA 67%, 48 fps) lowers once the grace is over (TAA to 50%); it gains and holds, but 13 s in is early (the GPU may only now be stepping up), so it is counter-checked: TAA back to 67% (no resize: at once), frames missed again, lowered again, and only then proven',
     retinaView(),
     (outs) => {
-      const downs = lowerings(outs, retinaView());
-      assert.equal(downs.length, 1, JSON.stringify(downs));
-      assert.ok(downs[0].now >= 13_000 && downs[0].taa === 0.5, JSON.stringify(downs));
+      const taa = outs.filter((o) => o.taa !== null).map((o) => `${o.now / 1000}:${o.taa}`);
+      assert.equal(taa.length, 3, taa.join(' '));
+      const [down, back, again] = outs.filter((o) => o.taa !== null);
+      assert.ok(down.now >= 13_000 && down.taa === 0.5, taa.join(' '));
+      assert.ok(back.taa === 0.67 && back.now >= 14_000, taa.join(' '));
+      assert.equal(again.taa, 0.5, taa.join(' '));
       assert.ok(outs.every((o) => o.canvas === null), 'the canvas untouched');
     },
     (c) => {
@@ -822,13 +830,10 @@ cases.push(
       c.ready(0);
       warmLoad(c, gpu, { to: 13_000, context: 'play', mayRaise: false });
       assert.equal(c.startProven(), false, 'a lowering awaits its verdict');
-      warmLoad(c, gpu, { from: 14_000, to: 15_000, context: 'play', mayRaise: false });
-      assert.equal(c.startProven(), false, 'still awaits its verdict');
-      // The verdict, 3 s on: the frame rate gained (51 → 58) and holds.
-      warmLoad(c, gpu, { from: 16_000, to: 16_000, context: 'play', mayRaise: false });
-      assert.equal(c.startProven(), true, 'holding at the lowered levers');
-      warmLoad(c, gpu, { from: 17_000, to: 40_000, context: 'play', mayRaise: false });
-      assert.equal(c.startProven(), true);
+      warmLoad(c, gpu, { from: 14_000, to: 16_000, context: 'play', mayRaise: false });
+      assert.equal(c.startProven(), false, 'gained and holding, early: to be counter-checked');
+      warmLoad(c, gpu, { from: 17_000, to: 60_000, context: 'play', mayRaise: false });
+      assert.equal(c.startProven(), true, 'lowered again after the counter-check, and holding');
     },
   ),
 );
@@ -856,7 +861,7 @@ cases.push(
 
 cases.push(
   makeCase(
-    "the opening's escape hatch: under 30 fps (25) three reports in a row is not warm-up, and lowers in the opening (at the third); the frame rate gains (25 → 45), so it stays",
+    "the opening's escape hatch: under 36 fps (25) three reports in a row is not warm-up, and lowers in the opening (at the third); the frame rate gains (25 → 45), so it stays",
     retinaView(),
     (outs) => {
       const downs = lowerings(outs, retinaView());
@@ -875,7 +880,7 @@ cases.push(
 
 cases.push(
   makeCase(
-    'the opening at 35 fps (over the escape hatch) waits for the grace, then lowers on the frame rate as ever',
+    'the opening at 40 fps (over the escape hatch, 36) waits for the grace, then lowers on the frame rate as ever',
     retinaView(),
     (outs) => {
       const downs = lowerings(outs, retinaView());
@@ -883,7 +888,7 @@ cases.push(
     },
     (c) => {
       c.ready(0);
-      for (let now = 3000; now <= 13_000; now += 1000) c.report(now, { gpuMs: 27 * (now % 2000 ? 1.003 : 0.997), fps: 35 }, { context: 'play' });
+      for (let now = 3000; now <= 13_000; now += 1000) c.report(now, { gpuMs: 24 * (now % 2000 ? 1.003 : 0.997), fps: 40 }, { context: 'play' });
     },
   ),
 );
@@ -906,6 +911,149 @@ cases.push(
       warmLoad(c, gpu, { from: 43_000, to: 60_000, warmUntil: 51_000, context: 'play', mayRaise: false });
       c.resized(65_000);
       for (let now = 68_000; now <= 72_000; now += 1000) c.report(now, { gpuMs: 16.97 * (now % 2000 ? 1.003 : 0.997), fps: 50 }, { context: 'play' });
+    },
+  ),
+);
+
+// ── Review of the opening fix, 2026-12-07 ───────────────────────────────────
+//
+// A frame rate that steps from 60 to `heavy` at `at` (true, per window), each
+// lever step down multiplying it by `gain` (capped at 60), each step back up
+// dividing it; the stats smooth it (EMA 0.35), the GPU time follows it.
+
+function midSession(c, { heavy, gain, at = 40_000, from = 3000, to = 120_000, timing = true, light = () => false }) {
+  let level = 0;
+  let fps = 60;
+  let gpuMs = 9;
+  for (let now = from; now <= to; now += 1000) {
+    const raw = now < at || light(now) ? 60 : Math.min(60, heavy * gain ** level);
+    fps += 0.35 * (raw - fps);
+    gpuMs += 0.35 * ((raw >= 60 ? 9 : (1000 / raw) * 0.98) - gpuMs);
+    const [scale, taa] = [c.view.scale, c.taa()];
+    const out = c.report(now, { gpuMs: timing ? gpuMs : null, fps }, { context: 'play' });
+    const moved = [out.canvas === null ? 0 : Math.sign(scale - out.canvas), out.taa === null ? 0 : Math.sign(taa - out.taa)];
+    level += moved[0] + moved[1];
+  }
+}
+
+for (const timing of [true, false]) {
+  cases.push(
+    makeCase(
+      `the opening, a late step-up (14 s, ${timing ? 'with' : 'without'} GPU timing): the lowering at 13 s "gains" from the step-up itself, but early lowerings are counter-checked: the levers go back once the GPU is warm, hold, and the start is proven at the mode's own (the ratchet of 0.60 → 0.55 → 0.50 → 95% → 90% over five loads, with no raise path without GPU timing)`,
+      retinaView(),
+      (outs) => {
+        const taa = outs.filter((o) => o.taa !== null);
+        assert.ok(taa.length === 2 && taa[0].taa < 0.67 && taa[1].taa === 0.67, JSON.stringify(taa));
+        assert.ok(outs.every((o) => o.canvas === null), 'the canvas untouched');
+      },
+      (c) => {
+        const gpu = new Gpu({ model: RETINA });
+        c.ready(0);
+        for (let now = 3000; now <= 60_000; now += 1000) {
+          const warm = now < 14_000;
+          const pixels = c.view.nativePixels * c.view.scale ** 2;
+          const ms = warm ? 16.97 : gpu.cost('play', pixels, c.taa());
+          gpu.ema = gpu.ema === undefined ? ms : gpu.ema + 0.35 * (ms - gpu.ema);
+          gpu.fps = gpu.fps === undefined ? (warm ? 55 : 60) : gpu.fps + 0.35 * ((warm ? 55 : 60) - gpu.fps);
+          c.report(now, { gpuMs: timing ? gpu.ema : null, fps: gpu.fps }, { context: 'play' });
+          if (now === 20_000) assert.equal(c.startProven(), false, 'counter-checking');
+        }
+        assert.equal(c.startProven(), true, 'proven at the levers put back');
+      },
+    ),
+  );
+}
+
+for (const timing of [true, false]) {
+  cases.push(
+    makeCase(
+      `a lowering that helps on a falling baseline (${timing ? 'with' : 'without'} GPU timing): play goes from 60 to 50 fps 40 s in, each step down truly +8%; the smoothed rate still falls as the first lowering is made (54.2, heading for 49.9), so it is judged against the heading: gained, kept, and a second step follows (it was reverted and frozen at 50 fps)`,
+      retinaView(),
+      (outs) => {
+        const downs = lowerings(outs, retinaView());
+        assert.ok(downs.length >= 2, JSON.stringify(downs));
+        assert.ok(outs.every((o) => o.canvas === null || o.canvas < 1), 'no revert');
+        assert.ok(outs.filter((o) => o.taa !== null).every((o, i, all) => i === 0 || o.taa < all[i - 1].taa), 'TAA only down');
+      },
+      (c) => {
+        c.ready(0);
+        midSession(c, { heavy: 50, gain: 1.08, timing });
+        assert.equal(c.startProven(), true);
+      },
+    ),
+  );
+}
+
+cases.push(
+  makeCase(
+    'a lowering that does not help, on a falling baseline: play goes from 60 to 50 fps 40 s in and the levers do nothing for it (CPU-bound); judged against the heading (49.9), the rate has not gained: back, and frozen; the freeze clears once the frame rate holds three reports (the scene light again), and a later heavy stretch is lowered for again',
+    retinaView(),
+    (outs) => {
+      const taa = outs.filter((o) => o.taa !== null).map((o) => `${o.now / 1000}:${o.taa}`);
+      assert.equal(taa.length, 4, taa.join(' '));
+      const [down, back, down2] = outs.filter((o) => o.taa !== null);
+      assert.ok(down.taa < 0.67 && back.taa === 0.67 && back.now - down.now <= 4000, taa.join(' '));
+      assert.ok(down2.now >= 90_000, `frozen until the rate held: ${taa.join(' ')}`);
+    },
+    (c) => {
+      c.ready(0);
+      // Light 60–89 s; heavy again from 90 s.
+      midSession(c, { heavy: 50, gain: 1, light: (now) => now >= 60_000 && now < 90_000, to: 110_000 });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'a temporary cap (a 30 fps low-power mode, no GPU timing) never turns tuning off for good: the lowering gains nothing and goes back, and missed frames move nothing for 3 minutes, then are tried once more (back again, 6 minutes)',
+    retinaView(),
+    (outs) => {
+      const taa = outs.filter((o) => o.taa !== null);
+      const downs = taa.filter((o) => o.taa < 0.67).map((o) => o.now);
+      assert.equal(downs.length, 2, JSON.stringify(taa));
+      assert.ok(downs[1] - downs[0] >= 180_000 && downs[1] - downs[0] < 200_000, JSON.stringify(downs));
+      assert.equal(taa.at(-1).taa, 0.67, 'back each time');
+    },
+    (c) => {
+      c.ready(-30_000);
+      for (let now = 3000; now <= 400_000; now += 1000) c.report(now, { gpuMs: null, fps: 30 * (now % 2000 ? 1.002 : 0.998) }, { context: 'play' });
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    'a lowering that fixes the frame outright is not followed by another: 40 fps from 40 s in play, one lowering takes it to 60; the smoothed rate still reads 56.4 three reports on, but it is heading for 60 (rising), so no second lowering takes the canvas below native',
+    retinaView(),
+    (outs) => {
+      const downs = lowerings(outs, retinaView());
+      assert.equal(downs.length, 1, JSON.stringify(downs));
+      assert.ok(outs.every((o) => o.canvas === null), 'the canvas untouched');
+    },
+    (c) => {
+      c.ready(0);
+      midSession(c, { heavy: 40, gain: 1.5 });
+      assert.equal(c.startProven(), true);
+    },
+  ),
+);
+
+cases.push(
+  makeCase(
+    "a lowering's verdict is in its own context: lowered in play, the title next (lighter, holding) gives no verdict, and the lowering stays unproven until play holds at it",
+    retinaView(),
+    (outs) => {
+      assert.equal(lowerings(outs, retinaView()).length, 1);
+      assert.ok(outs.filter((o) => o.taa !== null).length === 1, 'no revert, no counter-check');
+    },
+    (c) => {
+      c.ready(-30_000);
+      for (let now = 3000; now <= 4000; now += 1000) c.report(now, { gpuMs: 18 * (now % 2000 ? 1.002 : 0.998), fps: 50 }, { context: 'play' });
+      // The title (not a good moment, so no raise): 60 fps.
+      for (let now = 5000; now <= 12_000; now += 1000) c.report(now, { gpuMs: 9 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'menu' });
+      assert.equal(c.startProven(), false, 'no verdict in the title');
+      for (let now = 13_000; now <= 20_000; now += 1000) c.report(now, { gpuMs: 11 * (now % 2000 ? 1.002 : 0.998), fps: 60 }, { context: 'play' });
+      assert.equal(c.startProven(), true, 'play holds at it');
     },
   ),
 );

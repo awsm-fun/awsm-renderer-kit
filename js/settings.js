@@ -60,7 +60,7 @@ export const SETTINGS_TYPES = [
 
 // The keys `?reset` clears that are present now: the kit's own (`res_scale`,
 // `res_pixels`, `aa`, `stats`, every `stats_open_*`, 0.1.6's `ss` /
-// `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*` / `tune_start:*`), the
+// `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*` / `tune_start*`), the
 // legacy pair, and the app's
 // `extraKeys` (full keys). Nothing else under the prefix: a game's best
 // score or progress survives.

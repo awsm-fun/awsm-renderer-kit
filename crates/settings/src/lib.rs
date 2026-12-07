@@ -75,4 +75,5 @@ pub use awsm_renderer_kit_web::fullscreen;
 #[cfg(feature = "ui")]
 pub use ui::{
     AutoTuneHooks, SettingsHooks, SettingsPanel, SettingsUi, INPUT_IDLE_MS, PLAY_RATIO_TTL_MS,
+    START_KEY, START_SAVE_MS,
 };

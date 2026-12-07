@@ -20,7 +20,7 @@ use crate::{migrate_legacy_aa, AaMode, ResolutionPolicy, SettingsConfig};
 /// | `<prefix>stats` | the stats panel shown (`"1"` / `"0"`) |
 /// | `<prefix>stats_open_<group>` | a stats group expanded |
 /// | `<prefix>tune_play`, `<prefix>tune_play:<scene>` | the auto-tuner: play's GPU cost over a menu's, `"1.300,<epoch ms>"` (0.1.9) |
-/// | `<prefix>tune_start[:<scene>]:<css w>x<css h>@<dpr>` | the auto-tuner: the display's last settled start, `"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"` (0.1.9) |
+/// | `<prefix>tune_start2[:<scene>]:<css w>x<css h>@<dpr>` | the auto-tuner: the display's last settled start, `"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"` (0.1.9; the first 0.1.9 builds' `tune_start:…` keys are dropped) |
 ///
 /// localStorage is shared by everything on one origin, so each app needs a
 /// prefix of its own. Values are only written when the user makes a choice;
@@ -168,7 +168,7 @@ impl SettingsStore {
     /// The keys `?reset` clears that are present now: the kit's own
     /// (`res_scale`, `res_pixels`, `aa`, `stats`, every `stats_open_*`,
     /// 0.1.6's `ss` / `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*` /
-    /// `tune_start:*`),
+    /// `tune_start*`),
     /// the legacy pair and the app's registered keys. Nothing else under the
     /// prefix.
     pub fn reset_keys(&self) -> Vec<String> {

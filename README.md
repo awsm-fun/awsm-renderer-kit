@@ -233,7 +233,7 @@ serde-wasm-bindgen).
 The app's `init` carries the canvas and its own fields; it adds `width`,
 `height` and `aa` (the mode id) — `InitSettings`.
 
-Storage (all under the app's prefix): `res_scale` (`"0.80"`, `"1.40"`), `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the id), the auto-tuner's `tune_play[:<scene>]` and `tune_start[:<scene>]:<display>` (0.1.9),
+Storage (all under the app's prefix): `res_scale` (`"0.80"`, `"1.40"`), `res_pixels` (the canvas's native pixels when it was chosen), `aa` (the id), the auto-tuner's `tune_play[:<scene>]` and `tune_start2[:<scene>]:<display>` (0.1.9),
 `stats` (`"1"`/`"0"`), `stats_open_<group>`. 0.1.6's `ss` / `ss_amount` are
 migrated once (an `ss` becomes `res_scale`) and removed. URL: `?reset` clears
 exactly those (plus registered keys); `?aa=<id>` overrides the mode for the session,
@@ -507,20 +507,44 @@ a relative figure, comparable only within one power state of the GPU
   a load: `1.00,0.50` → `0.85,0.50` → `0.75,0.50`. Twelve seconds: the GPU
   stepped up on its own ~10–11 s after the scene was on screen, and the
   stats' smoothed frame rate shows it two windows later. The escape hatch:
-  under 30 fps (half the target) three reports in a row is not warm-up (a
+  under 36 fps (60% of the target) three reports in a row is not warm-up (a
   slow power state is at most ~1.4–1.6× dearer, so the frame would miss the
-  budget in the fast state too) and lowers as missed frames do.
+  budget in the fast state too) and lowers as missed frames do, with no
+  counter-check (below).
+- **The frame rate's heading** (0.1.9). The stats smooth the frame rate as
+  they do the GPU time (EMA 0.35 a window), so the tuner reads where it is
+  heading too (the report before plus the change over 0.35). A rate rising
+  and heading for the line is recovering, not missing (three reports after
+  a lowering that fixed a 40 fps frame outright it still reads 56.4 and
+  took a second lever before).
 - **A lowering must show it helps** (0.1.9). A lowering on missed frames
-  (busy GPU or not) is judged at the next report 3 s on: if the frame rate
-  rose by 3% and holds, it is proven; if it rose but still misses, the next
-  lever may follow; if it did not rise, it was not the pixels (a 30 fps cap,
-  a 50 Hz display, a throttled page, a GPU still warming up): the levers go
-  back to where they were before it (a canvas take-back counts toward the
-  move budget), no other lever is tried, and missed frames move nothing more
-  and count toward no last resort until the canvas size, the mode or the
-  cost changes (0.1.8 and 0.1.9 before this took two lowerings to see it).
-  While the frame rate does not hold, nothing is raised past 75% and no
-  trial is made (no burst of resizes at the first menu after play).
+  (busy GPU or not) is judged at the next report 3 s on, in the same
+  context (in another, no verdict: it stays unproven): where the frame rate
+  is heading must be 3% over the lower of the reading and its heading when
+  the lowering was made (a rate still falling as it was made is judged
+  against where it was going: 60 → 50 fps, a lowering worth +8% read 54.1
+  against 54.2 and was undone). Up and holding, it is proven; up but still
+  short, the next lever may follow; not up, it was not the pixels (a 30 fps
+  cap, a 50 Hz display, a throttled page, a GPU still warming up): the
+  levers and the failed scales go back to where they were before it (a
+  canvas take-back counts toward the move budget), no other lever is tried,
+  and missed frames move nothing and count toward no last resort until the
+  frame rate holds 3 reports, or for 3 minutes (6, 12, … up to 24 each
+  time this session), or the canvas size, the mode or the cost changes: a
+  temporary cap never turns tuning off for good. While the frame rate does
+  not hold, nothing is raised past 75% and no trial is made (no burst of
+  resizes at the first menu after play).
+- **An early lowering is counter-checked** (0.1.9). A GPU that steps up
+  later than the grace (12.5–18 s in) does so just after a lowering at
+  13 s, and its step-up reads as the lowering's gain: simulated, the start
+  ratcheted 0.60 → 0.55 → 0.50 → 95% → 90% over five loads, one way without
+  GPU timing (no raise path). So a lowering within 30 s of the opening
+  (not under the escape hatch), once proven, goes back once a grace, at a
+  quiet moment 14 s or more in (TAA's lever at any moment: no resize; the
+  canvas at a good moment); only missed frames lower it again, and 5 s
+  held in the lowering's context proves the levers put back. A device that
+  needs the lowering pays one dip in its first session; the next resumes
+  the proven start.
 - **Contexts** (0.1.9): **the scale is chosen for play.** Each report is
   `menu` (a title, results, an interlude) or `play` (the scene as it is
   played; a paused game whose frame costs what play costs is play). Play's
@@ -587,9 +611,14 @@ a relative figure, comparable only within one power state of the GPU
   3 minutes, twice as long each time the same lever fails again (6, 12, up
   to 24 minutes) until the next calibration.
 - **A remembered start** (0.1.9): the adapters keep the levers the tuner
-  settled at (no move for 30 s, the frame rate held, any lowering proven:
-  `start_proven()` / `startProven()`, the scale the tuner's) for each display (`<prefix>tune_start[:<scene>]:<css w>x<css h>@<dpr>`:
-  `"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"`, believed 30 days) and,
+  settled at (no move for 30 s, the scale the tuner's, and either the frame
+  rate held with any lowering proven, `start_proven()` / `startProven()`, or
+  the levers where the last resort fired, `floor_start()` / `floorStart()`,
+  so a device that never reaches the rate does not replay its descent each
+  load) for each display (`<prefix>tune_start2[:<scene>]:<css w>x<css h>@<dpr>`,
+  `START_KEY`: `"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"`, believed
+  30 days; the first 0.1.9 builds' `tune_start:…` keys are dropped at start,
+  never resumed) and,
   at the next session's first report on the same display and refresh budget,
   resume each lever that is **lower** than the default (`resume_taa` /
   `resumeTaa` for TAA's render scale, `set_auto_scale` for the canvas):
@@ -601,7 +630,8 @@ a relative figure, comparable only within one power state of the GPU
   figures (and trials) take it back up. Resumed and unchanged, it is not
   stored again: its 30 days run from the session that proved it, so one bad
   session cannot hold a display low for good. Auto forgets every remembered
-  start; so does `?reset`. Not for a user's scale.
+  start; so does `?reset`. A window resize or another display writes under
+  its own key. Not for a user's scale.
 - **Levers**, under a TAA mode: a canvas above native comes down to native
   first; then TAA's internal render scale, from the mode's own down to 50%
   (`taa-scale` → `apply_taa_scale`: no compile, history kept); then the
@@ -742,17 +772,20 @@ new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
 - A GPU shared with another heavy tab or app reads as a dearer scene: the
   tuner lowers on missed frames, and raises again once the failed scale is
   forgotten.
-- A warm-up that outlasts the 12 s opening can still lower once, and its end
-  can then look like the lowering's proof (the verdict cannot tell the two
-  apart). That start is remembered, resumed without a further lowering, and
-  taken back up by the figures at the next good moment once warm. A
-  lowering that gains nothing, by contrast, goes back and stops missed
-  frames moving anything for the rest of the session (until a resize, a
-  mode or a cost change): a scene that later turns genuinely too heavy is
-  not lowered for until then (as with a capped rate since 0.1.8).
-- A load that is genuinely too heavy (but over 30 fps) misses frames for
-  the 12 s opening before the first lowering, once per display: the next
-  session resumes the proven start.
+- A warm-up that outlasts 30 s (the counter-check's window) can still have
+  a lowering "proven" by its end. Such a start is resumed without a further
+  lowering and taken back up by the figures at a good moment (with GPU
+  timing), or expires 30 days after the session that proved it.
+- A load that is genuinely too heavy (but over 36 fps) misses frames for
+  the 12 s opening before the first lowering, and once more for the
+  counter-check, in its first session on a display: the next session
+  resumes the proven start.
+- An early canvas lowering in a context that never has a good moment is
+  never counter-checked, so never proven or remembered (TAA's lever needs
+  no good moment).
+- After a lowering that gains nothing, a scene that turns genuinely too
+  heavy is not lowered for until the cap clears (3 held reports, or 3
+  minutes, doubling).
 
 ## GPU power states
 

@@ -93,7 +93,7 @@ Browser validation follow-ups (Dreidel Derby on the M1 Max, 2026-12-05):
   leaked). Hidden, it takes nothing.
 - **A remembered start.** The adapters keep the levers the tuner settled
   at (no move for 30 s, `START_SAVE_MS`; the frame rate held; the scale the
-  tuner's) per display: `<prefix>tune_start[:<scene>]:<css w>x<css
+  tuner's) per display: `<prefix>tune_start2[:<scene>]:<css w>x<css
   h>@<dpr>` = `"<canvas>,<taa or empty>,<budget ms>,<epoch ms>"`, 30 days.
   The next session, at its first report on the same display and refresh
   budget, resumes each lever that is lower than the default
@@ -128,44 +128,78 @@ step the GPU up; the same frame ~11 ms vs ~8), not pixel cost.
   16.97 ms learned in the opening held a resumed start down for five
   minutes in the model). Twelve seconds: the M1 Max stepped up on its own
   ~10–11 s after the scene was on screen and the smoothed frame rate shows
-  it two windows later; a lowering still needs two reports after the
-  grace (~13 s at the earliest). The escape hatch: the frame rate under
-  `OPENING_CRISIS_FPS_SHARE` (half its target, 30 fps) for
-  `OPENING_CRISIS_REPORTS` (3) reports in a row lowers as missed frames do
-  (a slow power state is at most ~1.4–1.6× dearer, so such a frame misses
-  the budget in the fast state too; the stats' smoothed rate only falls
-  under half after two windows near standstill).
+  it two windows later. The escape hatch: the frame rate under
+  `OPENING_CRISIS_FPS_SHARE` (0.6: 36 fps) for `OPENING_CRISIS_REPORTS`
+  (3) reports in a row lowers as missed frames do (a slow power state is at
+  most ~1.6× dearer, so a frame over 27.8 ms misses the budget in the fast
+  state too), and is not counter-checked.
+- **The frame rate's heading.** Read as the GPU time's is (the report
+  before plus the change over the stats' EMA 0.35). A rate rising and
+  heading for the line is recovering, not a missed frame: no second
+  lowering three reports after one that fixed the frame outright (40 fps →
+  60, still reading 56.4; it took the canvas below native).
 - **A lowering must show it helps.** Every lowering on missed frames (busy
   GPU or not; before, only one with the GPU under 88%) is judged at the next
-  report: the frame rate up 3% and holding, it is proven; up but still
-  short, the next lever may follow; not up, it was not the pixels: the
-  levers go back to where they were before it and no other lever is tried
-  (**changed**: it took two lowerings that gained nothing, and the second
-  was another lever: load 2's canvas 85% after TAA 50%). The take-back of a
-  canvas counts toward the move budget (it did not). Missed frames then
-  move nothing more until a resize, a mode or a cost change, as before.
+  report in its own context (in another, no verdict, and it stays
+  unproven): where the rate is heading must be 3% over the lower of the
+  reading and its heading when it was made (play 60 → 50 fps, a lowering
+  truly worth +8% read 54.1 against a still-falling 54.2, was undone and
+  frozen for the session). Up and holding: proven. Up, still short: the
+  next lever may follow. Not up: it was not the pixels; the levers **and
+  the failed scales and counts** go back to where they were before it and
+  no other lever is tried (**changed**: it took two lowerings that gained
+  nothing, the second another lever, load 2's canvas 85%). The take-back of
+  a canvas counts toward the move budget. Missed frames then move nothing
+  until the rate holds `CAP_CLEAR_REPORTS` (3) reports, or for 3 minutes
+  (doubling each time this session, up to 24), or a resize, a mode or a
+  cost change (**changed**: until those only; a 30 fps low-power cap no
+  longer turns tuning off for good).
+- **An early lowering is counter-checked.** A GPU stepping up 12.5–18 s in
+  lands just after a lowering at 13 s and its step-up "proves" it:
+  simulated, five loads went 0.60 → 0.55 → 0.50 → 95% → 90% (one way
+  without GPU timing: no raise path). A lowering within `EARLY_LOWERING_MS`
+  (30 s) of the opening's start, outside the escape hatch, once proven goes
+  back once a grace at a quiet moment `RAISE_WARMUP_MS` or more after the
+  opening's start (TAA's lever at any moment; the canvas at a good moment);
+  only missed frames lower it again, and `RECHECK_HOLD_MS` (5 s) held in
+  the lowering's context proves the levers put back.
 - **Only a proven start is remembered.** `TunePolicy::start_proven()` /
-  `startProven()`: false while a lowering on missed frames awaits its
-  proof (kept across a restart, judged afresh after it). The adapters
-  remember a start only while it is true (and, as before, after 30 s
-  without a move with the frame rate held).
+  `startProven()`: false while a lowering awaits its proof or its
+  counter-check. The adapters remember a start only then (and, as before,
+  after 30 s without a move with the frame rate held), or at the levers
+  where the last resort fired (`TunePolicy::floor_start()` /
+  `floorStart()`): a device that never reaches 57 fps no longer replays its
+  descent every load.
 - **A resumed start does not ratchet, and expires.** Its opening is the
   grace's like any other; it is not a failed scale, so the figures (TAA's
   lever first, then the canvas) and trials take it back up. Resumed and
   unchanged, it is no longer stored again each session (which kept its 30
-  days running forever): the 30 days now run from the session that proved
-  it. Simulated (5 loads, the GPU stepping up at 6–12 s, with and without
-  good moments): the start stays at the default; without the grace, a
-  step-up at 6 s "proves" a lowering at 4 s and the start ratchets 0.6 →
-  0.55 → 0.5 → canvas 90%.
-- Fixtures (both twins): the three loads above, a frame still over budget
-  once warm (one lowering at 13 s, proven at 16 s), a lowering that gains
-  nothing (back, no other lever), the escape hatch (25 fps: lowered at the
-  third report) and 35 fps (waits for the grace), a restart's grace and a
-  resize's none. New fixture steps `restart` and `startProven`. Two hand
-  cases changed with the rule: "TAA Quality on a dense display" now gains
-  frame rate at each lowering (50 → 54 → 56 fps), and "no GPU timing, a
-  capped frame rate" goes back after one lowering.
+  days running forever): the 30 days run from the session that proved it.
+- **A new key.** The start is kept under `tune_start2[:<scene>]:<display>`
+  (`START_KEY`): the first 0.1.9 builds' `tune_start:…` values were written
+  by the ratcheting policy, so the adapters drop them at start and never
+  resume them (Auto and `?reset` clear both). After a window resize or a
+  display change the start is written under the new key.
+- **Adapters alike.** The crate's panel no longer resumes the start while
+  a mode compiles (as `tune.js`). `START_SAVE_MS` and `START_KEY` are
+  exported from the crate (the former was listed but not re-exported).
+- Tests: simulated loads with the GPU stepping up at 6–18 s, with and
+  without GPU timing, with and without good moments: no lower start
+  remembered (without the counter-check, a step-up at 14 s ratchets).
+  Fixtures (both twins): the three loads above, a late step-up (with and
+  without GPU timing), a frame still over budget once warm (lowered,
+  counter-checked, lowered again, proven), a lowering that helps on a
+  falling baseline (with and without GPU timing), one that does not (back,
+  frozen until the rate holds, lowered for again later), a 30 fps cap
+  (tried again after 3 minutes), one lowering that fixes the frame outright
+  (no second), no verdict in another context, the escape hatch (25 fps:
+  lowered at the third report) and 40 fps (waits for the grace), a
+  restart's grace and a resize's none. New fixture steps `restart` and
+  `startProven`. Hand cases changed with the rules: "TAA Quality on a dense
+  display" gains frame rate at each lowering (50 → 54 → 56 fps) and reports
+  every second; "no GPU timing, a capped frame rate" goes back after one
+  lowering; it and "a GPU figure missing" are set mid-session (`ready` 30 s
+  before). JS adapter tests run through the opening and the counter-check.
 
 API, all additive unless marked:
 
@@ -174,14 +208,15 @@ API, all additive unless marked:
   (`report` = `report_in` with `TuneContext::from_may_raise(may_raise)`),
   `TunePolicy::play_ratio()`, `TunePolicy::seed_play_ratio(Option<f64>)`,
   `TunePolicy::resume_taa(Option<f64>)`, `TunePolicy::start_proven()`,
+  `TunePolicy::floor_start()`,
   `ResolutionState::native_size()`,
   `TuneBannerUi` (`text`), `TUNE_BANNER_CSS`. `SettingsStore::reset_keys`
   also clears `tune_play` / `tune_play:*`.
 - `ui`: `SettingsPanel::tune_in(summary, may_raise: Option<bool>, context:
   Option<TuneContext>)`, `set_tune_banner(Option<TuneBannerUi>)`,
   `show_tune_banner(Option<Advice>)`, `set_tune_scene(&str)`,
-  `INPUT_IDLE_MS`, `PLAY_RATIO_TTL_MS`, `START_SAVE_MS`. The panel keeps
-  the display's start under `<prefix>tune_start…`. The panel keeps play's ratio under
+  `INPUT_IDLE_MS`, `PLAY_RATIO_TTL_MS`, `START_SAVE_MS`, `START_KEY`. The
+  panel keeps the display's start under `<prefix>tune_start2…`. The panel keeps play's ratio under
   `<prefix>tune_play[:<scene>]`. **Changed:** `AutoTuneHooks {
   on_struggling: None }` / `{ on_advice: None }` now shows the banner (was
   nothing). web-sys features added: `CssStyleSheet`, `Gamepad`,
@@ -190,7 +225,7 @@ API, all additive unless marked:
   `TouchList`.
 - JS `tune.js`: `TunePolicy.report(now, summary, view, mayRaise, context)`
   (fifth argument optional), `playRatio()`, `seedPlayRatio(r)`,
-  `resumeTaa(scale)`, `startProven()`;
+  `resumeTaa(scale)`, `startProven()`, `floorStart()`;
   `Tuner.report(report, mayRaise, context)`; `new Tuner({ banner, scene })`,
   `tuner.showBanner(kind, detail)`, `tuner.setScene(key)`; exports
   `contextOf`, `parsePlayRatio`, `parseStart`, `INPUT_IDLE_MS`,
@@ -200,7 +235,8 @@ API, all additive unless marked:
   `TRIAL_WATCH_MS`, `TRIAL_BACKOFF_MS`, `TRIAL_MAX`, `CONTEXT_SETTLE_MS`,
   `PENDING_TTL_MS`, `MENU_ALONE_MS`, `MOVE_BUDGET`, `MOVE_WINDOW_MS`,
   `PLAY_RATIO_MIN`, `PLAY_RATIO_MAX`, `FAILED_TTL_MAX_MS`,
-  `OPENING_GRACE_MS`, `OPENING_CRISIS_FPS_SHARE`, `OPENING_CRISIS_REPORTS`.
+  `OPENING_GRACE_MS`, `OPENING_CRISIS_FPS_SHARE`, `OPENING_CRISIS_REPORTS`,
+  `EARLY_LOWERING_MS`, `RECHECK_HOLD_MS`, `CAP_CLEAR_REPORTS`, `START_KEY`.
   **Changed:**
   `NO_TIMING_FPS_SHARE` 0.85 → 0.95. **Changed:** `Tuner.report(msg)` with
   no `mayRaise` was "always a good moment" (and every reading a menu's); it

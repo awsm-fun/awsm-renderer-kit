@@ -29,11 +29,19 @@
 //   opening for 12 s after ready() and restart() (the page visible again, a
 //           mode compiled) missed frames lower nothing: warm-up (compiles,
 //           uploads, a GPU not yet stepped up), not cost. Escape hatch: under
-//           30 fps three reports in a row
-//   proof   a lowering on missed frames must gain frame rate (3%) by the next
-//           judged report: if it did and the rate holds, it is proven
-//           (startProven(): only then does the Tuner remember a start); if it
-//           did not, the levers go back and missed frames move nothing more
+//           36 fps three reports in a row. A frame rate rising and heading
+//           for the line is recovering, not missing
+//   proof   a lowering on missed frames must gain frame rate (3%, where the
+//           smoothed rate is heading, against the lower of the reading and its
+//           heading when it was made) at the next judged report in its
+//           context: gained and holding, proven (startProven(): only then does
+//           the Tuner remember a start); not gained, the levers and failed
+//           scales go back and missed frames move nothing until the rate holds
+//           3 reports, or for 3 minutes (doubling). Within 30 s of the
+//           opening (not under 36 fps) a proven lowering is counter-checked:
+//           the levers go back once, at a quiet moment 14 s or more in (TAA's
+//           any time), and only missed frames lower them again. The levers
+//           where the last resort fired (floorStart()) are a start too
 //   raise   when the cost at the raised scale, by the cost model (a share of
 //           the frame that does not grow with the pixels: learned from the
 //           reports either side of a canvas move, else 40%), keeps every
@@ -69,9 +77,8 @@
 // The first move after start (and after Auto, a mode change or a cost
 // change) goes straight to where the figures point; later ones move at most
 // 15%. If a lowering on missed frames gains no frame rate, it was not the
-// pixels (a throttled page, a 50 Hz display, a GPU still warming up): the
-// levers go back, no other lever is tried, and missed frames move nothing
-// more until a resize, a mode or a cost change. A resolution the user chose
+// pixels (a throttled page, a 50 Hz display, a GPU still warming up): see
+// `proof` above. A resolution the user chose
 // is never moved: `onAdvice` hears if frames are missed at it (or it has room
 // for much more), once per choice. Every lever at its floor and still too
 // slow for 8 reports: `onStruggling`, once (an app's last resort, such as
@@ -106,11 +113,23 @@ export const RATE_CAP_GAIN = 1.03;
 // the M1 Max stepped up ~10–11 s in, the stats' fps shows it two windows
 // later) ...
 export const OPENING_GRACE_MS = 12_000;
-// ... unless the frame rate is under half its target (a slow power state is
-// at most 1.6× dearer: not warm-up) ...
-export const OPENING_CRISIS_FPS_SHARE = 0.5;
-// ... this many reports in a row.
+// ... unless the frame rate is under 60% of its target, 36 fps (a slow power
+// state is at most 1.6× dearer: such a frame misses the budget in the fast
+// state too, not warm-up) ...
+export const OPENING_CRISIS_FPS_SHARE = 0.6;
+// ... this many reports in a row (not counter-checked).
 export const OPENING_CRISIS_REPORTS = 3;
+// A lowering on missed frames within this long (ms) of the opening's start
+// is counter-checked once proven: a GPU stepping up 12.5–18 s in reads as the
+// lowering's gain. At a quiet moment RAISE_WARMUP_MS or more after the
+// opening's start the levers go back (once a grace); only missed frames
+// again lower them ...
+export const EARLY_LOWERING_MS = 30_000;
+// ... back and held this long (ms), the start is proven there.
+export const RECHECK_HOLD_MS = 5000;
+// A capped frame rate clears after this many reports in a row with the rate
+// held, else after FAILED_TTL_MS, doubling each time this session.
+export const CAP_CLEAR_REPORTS = 3;
 export const HEAVY_HOLD_REPORTS = 5;
 export const PROBE_FALL_SHARE = 0.5;
 export const FLIP_MIN = 1.25;
@@ -222,6 +241,14 @@ export class TunePolicy {
   #readyAt = null;
   #graceFrom = null; // the opening grace runs from here (OPENING_GRACE_MS)
   #crisisCount = 0; // reports in a row under OPENING_CRISIS_FPS_SHARE in the opening
+  #lastFps = null; // the frame rate of the report before (its heading)
+  #recheck = null; // an early lowering being counter-checked: { origin, backAt, context }
+  #rechecked = false; // a counter-check made this grace
+  #cappedAt = 0; // when the frame rate was last found capped, for how long, how often
+  #cappedTtl = 0;
+  #caps = 0;
+  #holdCount = 0; // reports in a row with the frame rate held
+  #floor = null; // { canvas, taa }: where the last resort fired
   #firstAt = null; // the first judged report (MENU_ALONE_MS)
   #playSeen = false; // a report in play has come
   #contextSince = null; // { context, at }: the context of the report before, and since when
@@ -251,7 +278,7 @@ export class TunePolicy {
   #moves = []; // when canvas moves that answered no missed frame were made
   #gpuProbe = null; // a lowering on the GPU time alone: { from, context, pixels, before, failed }
   #gpuLoweringOff = false;
-  #probe = null; // a lowering on missed frames not yet proven: { canvas, taa, fps, pending }
+  #probe = null; // a lowering on missed frames not yet proven: { before, origin, fps, pending, context, early }
   #rateCapped = false; // the frame rate is capped by something else
   #struggleCount = 0;
   #struggled = false;
@@ -273,7 +300,15 @@ export class TunePolicy {
   // no lowering on missed frames awaits its proof (the frame rate gained
   // after it and holds). The Tuner remembers a start only then.
   startProven() {
-    return this.#probe === null;
+    return this.#probe === null && this.#recheck === null;
+  }
+
+  // The levers ({ canvas, taa }) at which the last resort fired since the
+  // last calibration, or null: every lever was tried higher this session, so
+  // the Tuner may remember them as the start while they are in effect, the
+  // frame rate held or not.
+  floorStart() {
+    return this.#floor;
   }
 
   // How much dearer play reads than a menu at the same pixels, as learned in
@@ -299,6 +334,7 @@ export class TunePolicy {
   restart(now) {
     this.#rejudge(now);
     this.#graceFrom = now;
+    this.#rechecked = false;
   }
 
   // Judge afresh without a grace (a resize, a slider move, a mode or cost
@@ -311,6 +347,8 @@ export class TunePolicy {
     this.#overCount = 0;
     this.#advice = null;
     this.#lastGpu = null;
+    this.#lastFps = null;
+    this.#holdCount = 0;
     if (this.#probe !== null) this.#probe = { ...this.#probe, pending: false, fps: null };
     this.#pending = null;
     this.#tunedAt = now;
@@ -323,6 +361,7 @@ export class TunePolicy {
     this.#failedCanvas = null;
     this.#failedTaa = null;
     this.#rateCapped = false;
+    this.#caps = 0;
     this.#check = null;
     this.#gpuProbe = null;
     this.#gpuLoweringOff = false;
@@ -341,6 +380,8 @@ export class TunePolicy {
     this.#advised = false;
     this.#check = null;
     this.#probe = null;
+    this.#recheck = null;
+    this.#floor = null;
     this.#failedCanvas = null;
     this.#failedTaa = null;
     this.#canvasFails = 0;
@@ -357,6 +398,7 @@ export class TunePolicy {
     this.#gpuProbe = null;
     this.#gpuLoweringOff = false;
     this.#rateCapped = false;
+    this.#caps = 0;
     this.#rejudge(now);
   }
 
@@ -402,13 +444,26 @@ export class TunePolicy {
     // judges no move.
     const settled = !opening && gpu !== null && previous !== null && Math.abs(gpu - previous) <= SETTLE_SHARE * gpu;
     this.#lastGpu = gpu;
+    // The frame rate is smoothed as the GPU time is: where it is heading.
+    const prevFps = this.#lastFps;
+    this.#lastFps = fps;
+    const fpsHeading = fps !== null && prevFps !== null ? prevFps + (fps - prevFps) / STATS_EMA : null;
     if (now - this.#tunedAt < TUNE_GAP_MS) return out;
     const budget = frameBudget(summary.refreshMs);
     const target = 1000 / budget;
     const taa = has(view.taaScale) ? (this.#taaScale ?? view.taaScale) : null;
     const fpsHolds = fps !== null && fps >= target * FPS_MISS_SHARE;
+    // A capped frame rate clears once the rate holds a few reports, or when
+    // its time is up.
+    this.#holdCount = fpsHolds ? this.#holdCount + 1 : 0;
+    if (this.#rateCapped && (this.#holdCount >= CAP_CLEAR_REPORTS || now - this.#cappedAt > this.#cappedTtl)) this.#rateCapped = false;
+    // Rising toward the line by where the smoothed rate is heading: the
+    // smoothing still carrying a lowering's (or warm-up's) end, not a frame
+    // being missed (the frame rate's catchingUp).
+    const recovering = fps !== null && prevFps !== null && fps > prevFps && fpsHeading >= target * FPS_MISS_SHARE;
     // In the opening, missed frames are warm-up's, unless the frame rate is
-    // under half for OPENING_CRISIS_REPORTS reports in a row.
+    // under OPENING_CRISIS_FPS_SHARE for OPENING_CRISIS_REPORTS reports in a
+    // row.
     const crisis = !this.#rateCapped && fps !== null && fps < target * OPENING_CRISIS_FPS_SHARE;
     this.#crisisCount = opening && crisis ? this.#crisisCount + 1 : 0;
     const excused = opening && !crisis; // missed frames say nothing now …
@@ -420,29 +475,64 @@ export class TunePolicy {
       return out;
     }
     this.#moves = this.#moves.filter((at) => now - at < MOVE_WINDOW_MS);
-    // A lowering on missed frames must gain frame rate. If it did and the
-    // rate holds, it is proven; if it did not, it was not the pixels: the
-    // levers go back to where they were before it, and missed frames move
-    // nothing more (no other lever is tried). A report without a frame rate
-    // gives no verdict.
+    // A lowering on missed frames must gain frame rate, judged on where the
+    // smoothed rate is heading against the lower of the reading and its
+    // heading when it was made. Gained and holding: proven (an early one is
+    // counter-checked first); not gained: not the pixels, the levers go back,
+    // no other lever is tried, and missed frames move nothing for a while.
+    // No verdict without a frame rate, nor in another context than the
+    // lowering's (it stays unproven).
     const probe = this.#probe;
     if (probe?.pending && fps !== null) {
-      if (fps !== null && probe.fps !== null && fps > probe.fps * RATE_CAP_GAIN) {
-        this.#probe = fpsHolds ? null : { ...probe, pending: false };
+      if (probe.context !== ctx) {
+        this.#probe = { ...probe, pending: false, fps: null };
       } else {
-        this.#probe = null;
-        this.#rateCapped = true;
-        this.#overCount = 0;
-        if (Math.abs(view.scale - probe.canvas) >= 0.01) this.#countedCanvas(probe.canvas, now, out);
-        if (probe.taa !== null && taa !== null && Math.abs(taa - probe.taa) >= 0.01) this.#moveTaa(probe.taa, now, out);
-        return out;
+        const rate = fpsHeading ?? fps;
+        if (!(probe.fps !== null && rate > probe.fps * RATE_CAP_GAIN)) {
+          this.#probe = null;
+          this.#overCount = 0;
+          this.#capRate(now);
+          this.#restore(probe.before, view, taa, now, out);
+          return out;
+        }
+        if (fpsHolds) this.#settle(probe);
+        else this.#probe = { ...probe, pending: false };
       }
-    } else if (probe !== null && fpsHolds && !opening) {
+    } else if (probe !== null && !probe.pending && probe.context === ctx && fpsHolds && !opening) {
       // Gained but still short then, or judged afresh since: the frame rate
       // holds at these levers now.
-      this.#probe = null;
+      this.#settle(probe);
     }
     const raiseOk = Boolean(mayRaise) || (this.#raiseUntil !== null && now <= this.#raiseUntil);
+    // A counter-check: an early lowering that held goes back at a quiet
+    // moment (TAA's lever any time: no resize); back and held, proven.
+    const recheck = this.#recheck;
+    if (recheck !== null) {
+      if (recheck.backAt === null) {
+        const origin = recheck.origin;
+        const canvasUp = origin.canvas > view.scale + 0.01;
+        const taaUp = origin.taa !== null && taa !== null && origin.taa > taa + 0.01;
+        if (!canvasUp && !taaUp) {
+          this.#recheck = null; // back up already (raised by the figures)
+        } else if (
+          !opening &&
+          this.#graceFrom !== null &&
+          now - this.#graceFrom >= RAISE_WARMUP_MS &&
+          fpsHolds &&
+          !this.#rateCapped &&
+          this.#check === null &&
+          (raiseOk || !canvasUp)
+        ) {
+          this.#rechecked = true;
+          this.#recheck = { ...recheck, backAt: now };
+          this.#overCount = 0;
+          this.#restore(origin, view, taa, now, out);
+          return out;
+        }
+      } else if (ctx === recheck.context && fpsHolds && this.#overCount === 0 && now - recheck.backAt >= RECHECK_HOLD_MS) {
+        this.#recheck = null;
+      }
+    }
     const reading = gpu === null ? null : { at: now, pixels: view.nativePixels * view.scale * view.scale, taa, context: ctx, ms: gpu };
     const sample = settled ? reading : null;
     // Where the smoothed GPU time is heading (the report before plus the
@@ -455,8 +545,8 @@ export class TunePolicy {
     const calm = this.#changedAt === null || now - this.#changedAt >= RAISE_SETTLE_MS;
     const figure = settled && calm ? (heading === null ? gpu : Math.max(gpu, heading)) : null;
     const slow = this.#observe(reading, sample, now);
-    const missed = !this.#rateCapped && fps !== null && fps < target * FPS_MISS_SHARE;
-    const holding = !this.#rateCapped && fps !== null && fps >= target * FPS_MISS_SHARE;
+    const missed = !this.#rateCapped && !recovering && fps !== null && fps < target * FPS_MISS_SHARE;
+    const holding = !this.#rateCapped && fpsHolds;
     // A lowering on the GPU time alone: did the reading fall as the pixels
     // did? If not, back, and the GPU time alone lowers no more.
     const gpuProbe = this.#gpuProbe;
@@ -505,7 +595,7 @@ export class TunePolicy {
     let gpuOnly = false;
     if (gpu === null) {
       // No GPU figure (no timestamp queries, or none fresh): the frame rate.
-      const over = !this.#rateCapped && !excused && fps !== null && fps < target * NO_TIMING_FPS_SHARE;
+      const over = !this.#rateCapped && !excused && !recovering && fps !== null && fps < target * NO_TIMING_FPS_SHARE;
       this.#overCount = over ? this.#overCount + 1 : 0;
       if (this.#overCount >= 2 && !heldBack) lower = { factor: NO_TIMING_FACTOR };
     } else {
@@ -567,7 +657,7 @@ export class TunePolicy {
       const pendingCheck = this.#check;
       this.#check = null;
       this.#pending = null;
-      const before = { canvas: view.scale, taa };
+      const before = this.#levers(view.scale, taa);
       if (pendingCheck?.trial) {
         // A trial that reads heavy before its verdict (or failed and waiting
         // for a good moment): back where it came from.
@@ -581,7 +671,23 @@ export class TunePolicy {
         // Missed frames: the lowering must show it helps (busy GPU or not: a
         // reading the same at every scale is not pixels).
         this.#lower(lower, budget, now, view, taa, ctx, out);
-        if (out.canvas !== null || out.taa !== null) this.#probe = { canvas: before.canvas, taa: before.taa, fps, pending: true };
+        if (out.canvas !== null || out.taa !== null) {
+          // Judged against the lower of the reading and its heading. Early
+          // (not a crisis): counter-checked once proven. A chain of lowerings
+          // keeps its origin.
+          const early =
+            !(opening && crisis) && !this.#rechecked && this.#graceFrom !== null && now - this.#graceFrom < EARLY_LOWERING_MS;
+          const chain = this.#probe !== null && !this.#probe.pending ? this.#probe : null;
+          this.#recheck = null;
+          this.#probe = {
+            before,
+            origin: chain?.origin ?? before,
+            fps: fps === null ? null : fpsHeading === null ? fps : Math.min(fps, fpsHeading),
+            pending: true,
+            context: ctx,
+            early: early || Boolean(chain?.early),
+          };
+        }
       }
     } else if (this.#check === null && warm && this.#overCount === 0 && this.#moves.length < MOVE_BUDGET) {
       if (raiseOk) {
@@ -617,6 +723,47 @@ export class TunePolicy {
   #stepped(current, next, step) {
     if (this.#calibrated) next = Math.min(Math.max(next, current - TUNE_MAX_STEP), current + TUNE_MAX_STEP);
     return onGrid(next, step);
+  }
+
+  // The levers as they are, with the failures remembered now.
+  #levers(canvas, taa) {
+    return {
+      canvas,
+      taa,
+      failedCanvas: this.#failedCanvas,
+      failedTaa: this.#failedTaa,
+      canvasFails: this.#canvasFails,
+      taaFails: this.#taaFails,
+    };
+  }
+
+  // Back to `levers`: the failures remembered then, the canvas (a counted
+  // move) and TAA's render scale.
+  #restore(levers, view, taa, now, out) {
+    this.#failedCanvas = levers.failedCanvas;
+    this.#failedTaa = levers.failedTaa;
+    this.#canvasFails = levers.canvasFails;
+    this.#taaFails = levers.taaFails;
+    if (Math.abs(view.scale - levers.canvas) >= 0.01) this.#countedCanvas(levers.canvas, now, out);
+    if (levers.taa !== null && taa !== null && Math.abs(taa - levers.taa) >= 0.01) this.#moveTaa(levers.taa, now, out);
+    this.#movedAt = null;
+  }
+
+  // The frame rate is capped by something else: missed frames move nothing
+  // until it clears (CAP_CLEAR_REPORTS, or its time, doubling each time).
+  #capRate(now) {
+    this.#rateCapped = true;
+    this.#caps += 1;
+    this.#cappedAt = now;
+    this.#cappedTtl = Math.min(FAILED_TTL_MS * 2 ** Math.min(Math.max(this.#caps - 1, 0), 8), FAILED_TTL_MAX_MS);
+    this.#holdCount = 0;
+  }
+
+  // A lowering that gained and holds: proven, or for an early one with no
+  // counter-check this grace, counter-checked.
+  #settle(probe) {
+    this.#probe = null;
+    if (probe.early && !this.#rechecked) this.#recheck = { origin: probe.origin, backAt: null, context: probe.context };
   }
 
   #moveCanvas(scale, now, out) {
@@ -956,6 +1103,7 @@ export class TunePolicy {
     this.#struggleCount = atFloor && missing ? this.#struggleCount + 1 : 0;
     if (this.#struggleCount < STRUGGLE_REPORTS) return null;
     this.#struggled = true;
+    this.#floor = { canvas: view.scale, taa };
     return { gpuMs: gpu, fps, budget };
   }
 
@@ -1000,12 +1148,16 @@ const COMPILE_WAIT_MS = 30_000;
 
 // Play's cost relative to a menu's, kept across sessions (the app's storage
 // prefix + `tune_play`, + `:<scene>` with a scene key), is believed this long;
-// so is the last settled start (`tune_start[:<scene>]:<display>`).
+// so is the last settled start (`tune_start2[:<scene>]:<display>`; 0.1.9's
+// first `tune_start…` keys, written by a build that ratcheted, are dropped).
 export const PLAY_RATIO_TTL_MS = 30 * 24 * 3600 * 1000;
 // The levers count as settled after this long (ms) without a move, the frame
-// rate held and any lowering proven (TunePolicy.startProven): remembered as
-// the display's start.
+// rate held and any lowering proven (TunePolicy.startProven), or at the levers
+// where the last resort fired (TunePolicy.floorStart): remembered as the
+// display's start.
 export const START_SAVE_MS = 30_000;
+// The stored start's key under the app's prefix (0.1.9: versioned).
+export const START_KEY = 'tune_start2';
 
 // The input that makes a moment busy (with no `mayRaise` from the app), and
 // what is held down until it is let go.
@@ -1123,6 +1275,7 @@ export class Tuner {
     this.#scene = scene;
     this.#now = now;
     settings.attachTuner(this);
+    this.#dropOldStarts();
     globalThis.document?.addEventListener('visibilitychange', () => {
       this.#held.clear();
       this.#policy.restart(this.#now());
@@ -1161,6 +1314,8 @@ export class Tuner {
     const summary = report?.summary;
     if (report?.status || !summary) return; // starting… / warming up…
     if (globalThis.document?.hidden) return;
+    // (As the crate's adapter: nothing, not even the remembered start, while
+    // a mode compiles.)
     if (this.#compilingUntil !== null && this.#now() < this.#compilingUntil) return;
     const named = mayRaise !== undefined && mayRaise !== null;
     const idle = this.#idle();
@@ -1182,6 +1337,7 @@ export class Tuner {
   // the mode's own scale.
   costChanged() {
     this.#bannerQueued = null;
+    this.#savedStart = null; // another display's key, maybe
     this.#resumed = true;
     this.#lastChange = this.#now();
     this.#restartFromDefault(this.#policy.costChanged(this.#now()));
@@ -1197,6 +1353,8 @@ export class Tuner {
 
   // From the Settings (and for an app that needs them itself).
   resized() {
+    // The start key names the display's CSS size: a new size, a new key.
+    this.#savedStart = null;
     this.#policy.resized(this.#now());
   }
 
@@ -1268,7 +1426,17 @@ export class Tuner {
 
   #startKey() {
     const prefix = this.#settings.prefix?.() ?? '';
-    return `${prefix}tune_start${this.#scene ? `:${this.#scene}` : ''}:${this.#settings.displayKey?.() ?? ''}`;
+    return `${prefix}${START_KEY}${this.#scene ? `:${this.#scene}` : ''}:${this.#settings.displayKey?.() ?? ''}`;
+  }
+
+  // 0.1.9's first remembered starts (`tune_start:…`), written by a build whose
+  // opening ratcheted them down: never resumed, dropped.
+  #dropOldStarts() {
+    try {
+      const local = storage('localStorage');
+      const old = `${this.#settings.prefix?.() ?? ''}tune_start:`;
+      for (const key of Object.keys(local ?? {})) if (key.startsWith(old)) local.removeItem(key);
+    } catch {}
   }
 
   // The display's last settled start, if it is lower than the default (never
@@ -1305,14 +1473,22 @@ export class Tuner {
     return `${this.#settings.tuneView().scale.toFixed(2)},${taa === null ? '' : taa.toFixed(2)}`;
   }
 
-  // Settled (no move for START_SAVE_MS, the frame rate held, any lowering
-  // proven, the scale the tuner's): remembered for this display.
+  // Settled (no move for START_SAVE_MS, the scale the tuner's), and either the
+  // frame rate held with any lowering proven, or the levers where the last
+  // resort fired (a device that never reaches the rate would otherwise replay
+  // its descent each load): remembered for this display.
   #remember(summary) {
     const view = this.#settings.tuneView();
     if (view.user || this.#lastChange === null || this.#now() - this.#lastChange < START_SAVE_MS) return;
     const budget = frameBudget(summary.refreshMs);
-    if (!(summary.fps >= (1000 / budget) * FPS_MISS_SHARE)) return;
-    if (!this.#policy.startProven()) return;
+    const holding = summary.fps >= (1000 / budget) * FPS_MISS_SHARE;
+    const floor = this.#policy.floorStart();
+    const taa = this.#policy.taaScale() ?? view.taaScale;
+    const atFloor =
+      floor !== null &&
+      Math.abs(floor.canvas - view.scale) < 1e-3 &&
+      (floor.taa === null || taa === null ? floor.taa === taa : Math.abs(floor.taa - taa) < 1e-3);
+    if (!atFloor && !(holding && this.#policy.startProven())) return;
     const levers = this.#levers();
     if (levers === this.#savedStart) return;
     this.#savedStart = levers;

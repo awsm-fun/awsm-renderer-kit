@@ -133,8 +133,15 @@ pub const PLAY_RATIO_TTL_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
 
 /// The levers count as settled after this long (ms) without a move, the
 /// frame rate held and any lowering proven
-/// ([`crate::TunePolicy::start_proven`]): remembered as the display's start.
+/// ([`crate::TunePolicy::start_proven`]), or at the levers where the last
+/// resort fired ([`crate::TunePolicy::floor_start`]): remembered as the
+/// display's start.
 pub const START_SAVE_MS: f64 = 30_000.0;
+
+/// The display's remembered start, under the store's prefix (0.1.9:
+/// versioned; 0.1.9's first `tune_start:…` keys are dropped):
+/// `<prefix>tune_start2[:<scene>]:<css w>x<css h>@<dpr>`.
+pub const START_KEY: &str = "tune_start2";
 
 /// The input that makes a moment busy, and what is held down until let go.
 const INPUT_EVENTS: [&str; 10] = [
@@ -448,6 +455,8 @@ impl SettingsPanel {
     /// default, TAA back at the mode's own scale (posted to the worker).
     pub fn cost_changed(&self) {
         *self.tune_extra.queued.borrow_mut() = None;
+        // Another display's key, maybe.
+        *self.tune_extra.saved_start.borrow_mut() = None;
         self.tune_extra.resumed.set(true);
         self.tune_extra.last_change.set(Some(now_ms()));
         let reset_taa = {
@@ -653,6 +662,7 @@ impl SettingsPanel {
             );
         }
         input.forget();
+        self.drop_old_starts();
         let extra = self.tune_extra.clone();
         on(&window, "blur", move |_| extra.held.borrow_mut().clear());
         if let Some(document) = window.document() {
@@ -712,14 +722,21 @@ impl SettingsPanel {
             return;
         }
         let idle = self.input_idle();
+        // Nothing, not even the remembered start, while a mode compiles (as
+        // js/tune.js).
+        if self
+            .inner
+            .borrow()
+            .compiling_until
+            .is_some_and(|until| now_ms() < until)
+        {
+            return;
+        }
         if !self.tune_extra.resumed.get() {
             self.resume_start(&summary);
         }
         let (outcome, may, open) = {
             let mut inner = self.inner.borrow_mut();
-            if inner.compiling_until.is_some_and(|until| now_ms() < until) {
-                return;
-            }
             let open = inner.dom.settings.is_open();
             let may = may_raise.unwrap_or(idle) || open;
             // The Settings open make a good moment, not a menu: the frames
@@ -760,7 +777,7 @@ impl SettingsPanel {
         };
         format!(
             "{}{scene}:{}x{}@{dpr}",
-            inner.store.key("tune_start"),
+            inner.store.key(START_KEY),
             (w / dpr).round(),
             (h / dpr).round()
         )
@@ -824,16 +841,28 @@ impl SettingsPanel {
         )
     }
 
-    /// Settled (no move for [`START_SAVE_MS`], the frame rate held, any
-    /// lowering proven, the scale the tuner's): remembered for this display.
+    /// Settled (no move for [`START_SAVE_MS`], the scale the tuner's), and
+    /// either the frame rate held with any lowering proven, or the levers
+    /// where the last resort fired (a device that never reaches the rate
+    /// would otherwise replay its descent each load): remembered for this
+    /// display.
     fn remember_start(&self, summary: &TuneSummary) {
-        let (view, proven) = {
+        let (view, proven, at_floor) = {
             let inner = self.inner.borrow();
-            let proven = inner
-                .tuner
-                .as_ref()
-                .is_some_and(|tuner| tuner.start_proven());
-            (inner.tune_view(), proven)
+            let view = inner.tune_view();
+            let tuner = inner.tuner.as_ref();
+            let proven = tuner.is_some_and(|tuner| tuner.start_proven());
+            let taa = view
+                .taa_scale
+                .map(|own| tuner.and_then(|t| t.taa_scale()).unwrap_or(own));
+            let at_floor = tuner.and_then(|t| t.floor_start()).is_some_and(|(c, t)| {
+                (c - view.scale).abs() < 1e-3
+                    && match (t, taa) {
+                        (Some(a), Some(b)) => (a - b).abs() < 1e-3,
+                        (a, b) => a.is_none() && b.is_none(),
+                    }
+            });
+            (view, proven, at_floor)
         };
         let settled = self
             .tune_extra
@@ -844,7 +873,7 @@ impl SettingsPanel {
         let holding = summary
             .fps
             .is_some_and(|fps| fps >= 1000.0 / budget * crate::tune::FPS_MISS_SHARE);
-        if view.user || !settled || !holding || !proven {
+        if view.user || !settled || !(at_floor || (holding && proven)) {
             return;
         }
         let levers = self.start_levers();
@@ -856,6 +885,17 @@ impl SettingsPanel {
             &format!("{levers},{budget:.2},{}", js_sys::Date::now()),
         );
         *self.tune_extra.saved_start.borrow_mut() = Some(levers);
+    }
+
+    /// 0.1.9's first remembered starts (`tune_start:…`), written by a build
+    /// whose opening ratcheted them down: never resumed, dropped.
+    fn drop_old_starts(&self) {
+        let old = format!("{}:", self.inner.borrow().store.key("tune_start"));
+        for key in awsm_renderer_kit_web::storage::keys() {
+            if key.starts_with(&old) {
+                awsm_renderer_kit_web::storage::remove(&key);
+            }
+        }
     }
 
     /// Auto: every remembered start goes.
@@ -1167,6 +1207,8 @@ impl SettingsPanel {
                     if let Some(tuner) = inner.tuner.as_mut() {
                         tuner.resized(now_ms());
                     }
+                    // The start key names the display's CSS size.
+                    *panel.tune_extra.saved_start.borrow_mut() = None;
                 }
                 before.1 != after.1
             };

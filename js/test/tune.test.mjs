@@ -461,12 +461,12 @@ function startRig({ taaScale = 0.67, scale = 1, stored = new Map() } = {}) {
     removeItem: (k) => stored.delete(k),
   };
   for (const k of stored.keys()) Object.defineProperty(globalThis.localStorage, k, { value: stored.get(k), enumerable: true, configurable: true });
-  const state = { scale, taaScale, posted: [] };
+  const state = { scale, taaScale, posted: [], display: '1512x982@2' };
   const settings = {
     attachTuner() {},
     isOpen: () => false,
     prefix: () => 'dd_',
-    displayKey: () => '1512x982@2',
+    displayKey: () => state.display,
     tuneView: () => ({ scale: state.scale, minScale: 0.5, step: 0.05, tuneCeiling: 1, ceiling: 1, user: false, taaScale: state.taaScale, nativePixels: 3024 * 1964 }),
     setAutoScale: (s) => (s === state.scale ? null : (state.scale = s)),
     clearAutoScale: () => {},
@@ -481,24 +481,42 @@ function startRig({ taaScale = 0.67, scale = 1, stored = new Map() } = {}) {
   return { tuner, state, stored, report };
 }
 
+// The rig's frames, as the stats report them (EMA 0.35 on both figures):
+// 16.97 ms at 55 fps until the GPU steps up (`warmUntil`), then `ms(taa,
+// scale)` at the frame rate it allows. TAA's scale is the last one posted.
+const MP = 3024 * 1964;
+const RETINA_MS = (taa, scale) => 3 + (1.875 * MP * scale ** 2 * taa ** 2) / 1e6; // 8 ms at TAA 67%
+const HEAVY_MS = (taa, scale) => 4 + (6 * MP * scale ** 2 * taa ** 2) / 1e6; // 20 ms at 67%, 12.9 at 50%
+function frames(rig, { from = 1000, to = 60_000, mayRaise = false, warmUntil = 12_000, ms = RETINA_MS, at = () => {} } = {}) {
+  for (let t = from; t <= to; t += 1000) {
+    const taa = rig.state.posted.at(-1)?.scale ?? rig.state.taaScale;
+    const cost = t < warmUntil ? 16.97 : ms(taa, rig.state.scale);
+    const raw = t < warmUntil ? 55 : cost <= (1000 / 60) * 0.97 ? 60 : Math.min(60, 1000 / (cost * 1.03));
+    rig.gpu = rig.gpu === undefined ? cost : rig.gpu + 0.35 * (cost - rig.gpu);
+    rig.fps = rig.fps === undefined ? raw : rig.fps + 0.35 * (raw - rig.fps);
+    rig.report(t, { gpuMs: rig.gpu * (t % 2000 ? 1.002 : 0.998), fps: rig.fps }, mayRaise);
+    at(t);
+  }
+}
+
+const START_KEY = 'dd_tune_start2:1512x982@2';
+
 test("a display's last settled start is remembered, and the next session starts from it when lower (no replay of the missed frames)", () => {
   try {
-    // Session 1: TAA Quality reads 17 ms at 54 fps; the tuner lowers TAA, then holds.
+    // Session 1: 20 ms at TAA 67% once warm. Lowered after the grace; early,
+    // so counter-checked (back to 67%, missed frames again, lowered again);
+    // proven, and remembered 30 s later.
     const one = startRig();
-    for (let t = 1000; t <= 60_000; t += 1000) {
-      const low = one.state.posted.length > 0;
-      one.report(t, { gpuMs: (low ? 11.8 : 17.0) * (t % 2000 ? 1.002 : 0.998), fps: low ? 60 : 54 });
-    }
-    const key = 'dd_tune_start:1512x982@2';
-    assert.ok(one.stored.get(key), 'remembered');
-    const [canvas, taa, budget] = one.stored.get(key).split(',');
-    assert.equal(canvas, '1.00');
-    assert.ok(Number(taa) < 0.67, `taa ${taa}`);
-    assert.equal(budget, '16.67');
-    // Session 2, the same display: starts at that TAA scale, posted at the first report.
+    frames(one, { to: 120_000, ms: HEAVY_MS });
+    assert.deepEqual(one.state.posted.map((m) => m.scale), [0.5, 0.67, 0.5]);
+    assert.ok(one.stored.get(START_KEY), 'remembered');
+    const [canvas, taa, budget] = one.stored.get(START_KEY).split(',');
+    assert.deepEqual([canvas, taa, budget], ['1.00', '0.50', '16.67']);
+    // Session 2, the same display: starts at that TAA scale, posted at the
+    // first report, and lowers nothing more through its slow opening.
     const two = startRig({ stored: new Map(one.stored) });
-    two.report(1000, { gpuMs: 12, fps: 60 });
-    assert.deepEqual(two.state.posted, [{ type: 'taa-scale', scale: Number(taa) }]);
+    frames(two, { to: 60_000, ms: HEAVY_MS });
+    assert.deepEqual(two.state.posted, [{ type: 'taa-scale', scale: 0.5 }]);
     // Another refresh budget (a 144 Hz display): not resumed.
     const three = startRig({ stored: new Map(one.stored) });
     three.report(1000, { gpuMs: 12, fps: 72, refreshMs: 6.94 });
@@ -525,30 +543,18 @@ test('a remembered start never starts higher than the default, and Auto forgets 
 //
 // Dreidel Derby, M1 Max, 1512x982 dpr 2: every load opened at ~55 fps reading
 // ~16.97 ms whatever the scale, and the remembered start ratcheted down a step
-// a load (1.00,0.50 → 0.85,0.50 → 0.75,0.50). The rig's frame: 16.97 ms at
-// 55 fps until the GPU steps up 12 s in; then 3 + 1.875 × MP × taa² ms (8 ms
-// at TAA 67%) at 60 fps.
-function warmLoad(rig, { to = 60_000, mayRaise = false, warmUntil = 12_000 } = {}) {
-  for (let t = 1000; t <= to; t += 1000) {
-    const taa = rig.state.posted.at(-1)?.scale ?? rig.state.taaScale;
-    const ms = t < warmUntil ? 16.97 : 3 + (1.875 * 3024 * 1964 * rig.state.scale ** 2 * taa ** 2) / 1e6;
-    rig.report(t, { gpuMs: ms * (t % 2000 ? 1.002 : 0.998), fps: t < warmUntil ? 55 : 60 }, mayRaise);
-  }
-}
-
-const START_KEY = 'dd_tune_start:1512x982@2';
+// a load (1.00,0.50 → 0.85,0.50 → 0.75,0.50).
 
 test('the 2026-12-07 ratchet: a slow opening lowers nothing and remembers nothing lower', () => {
   try {
     const one = startRig();
-    warmLoad(one);
+    frames(one);
     assert.deepEqual(one.state.posted, [], 'TAA untouched');
     assert.equal(one.state.scale, 1, 'the canvas untouched');
     const [canvas, taa] = one.stored.get(START_KEY).split(',');
     assert.deepEqual([canvas, taa], ['1.00', ''], 'the start remembered is the default');
-    // The next load from it: nothing to resume, nothing lowered.
     const two = startRig({ stored: new Map(one.stored) });
-    warmLoad(two);
+    frames(two);
     assert.deepEqual(two.state.posted, []);
     assert.equal(two.state.scale, 1);
   } finally {
@@ -556,14 +562,37 @@ test('the 2026-12-07 ratchet: a slow opening lowers nothing and remembers nothin
   }
 });
 
-test('a start remembered before the fix (TAA 50%) resumes, does not ratchet, and the figures take it back up', () => {
+test('the late step-up (the GPU warm only at 15 s): a lowering at 13 s is counter-checked, so no lower start is remembered', () => {
   try {
-    const stored = new Map([[START_KEY, `1.00,0.50,16.67,${Date.now()}`]]);
-    const rig = startRig({ stored });
-    warmLoad(rig, { mayRaise: true });
+    const rig = startRig();
+    frames(rig, { to: 90_000, warmUntil: 15_000 });
+    assert.equal(rig.state.posted.at(-1)?.scale ?? 0.67, 0.67, JSON.stringify(rig.state.posted));
+    assert.equal(rig.stored.get(START_KEY).split(',').slice(0, 2).join(','), '1.00,0.67');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test("0.1.9's first remembered starts (tune_start:…, written by the build that ratcheted) are dropped, never resumed", () => {
+  try {
+    const old = 'dd_tune_start:1512x982@2';
+    const rig = startRig({ stored: new Map([[old, `0.85,0.50,16.67,${Date.now()}`]]) });
+    assert.equal(rig.stored.has(old), false, 'dropped');
+    frames(rig);
+    assert.deepEqual(rig.state.posted, [], 'nothing resumed');
+    assert.equal(rig.state.scale, 1);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test('a remembered lowered start (TAA 50%) resumes, does not ratchet, and the figures take it back up', () => {
+  try {
+    const rig = startRig({ stored: new Map([[START_KEY, `1.00,0.50,16.67,${Date.now()}`]]) });
+    frames(rig, { mayRaise: true });
     assert.deepEqual(rig.state.posted[0], { type: 'taa-scale', scale: 0.5 }, 'resumed');
     assert.ok(rig.state.posted.slice(1).every((m) => m.scale > 0.5), `never lower: ${JSON.stringify(rig.state.posted)}`);
-    assert.equal(rig.state.posted.at(-1).scale, 0.67, 'back at the mode\'s own');
+    assert.equal(rig.state.posted.at(-1).scale, 0.67, "back at the mode's own");
     assert.equal(rig.state.scale, 1, 'the canvas untouched');
     assert.equal(rig.stored.get(START_KEY).split(',')[1], '0.67', 'the raised start remembered');
   } finally {
@@ -575,7 +604,7 @@ test('a resumed start (85%, TAA 50%) with a slow opening and no good moment: no 
   try {
     const value = `0.85,0.50,16.67,${Date.now() - 86_400_000}`;
     const rig = startRig({ stored: new Map([[START_KEY, value]]) });
-    warmLoad(rig, { to: 90_000 });
+    frames(rig, { to: 90_000 });
     assert.deepEqual(rig.state.posted, [{ type: 'taa-scale', scale: 0.5 }], 'only the resume');
     assert.equal(rig.state.scale, 0.85);
     assert.equal(rig.stored.get(START_KEY), value, 'the same start, the same time');
@@ -584,18 +613,62 @@ test('a resumed start (85%, TAA 50%) with a slow opening and no good moment: no 
   }
 });
 
-test('a lowering is remembered only once proven: a frame still over budget once warm lowers TAA, gains, holds, and is stored', () => {
+test('a lowering is remembered only once proven: not while it is counter-checked', () => {
   try {
     const rig = startRig();
-    // 20 ms at TAA 67% (48 fps); at 50%, 12.9 ms and 60 fps.
-    for (let t = 1000; t <= 60_000; t += 1000) {
-      const low = rig.state.posted.length > 0;
-      const warm = t < 12_000;
-      rig.report(t, { gpuMs: (warm ? 16.97 : low ? 12.9 : 20) * (t % 2000 ? 1.002 : 0.998), fps: warm ? 55 : low ? 60 : 48 });
-    }
-    assert.deepEqual(rig.state.posted, [{ type: 'taa-scale', scale: 0.5 }]);
+    let early = null;
+    frames(rig, { to: 120_000, ms: HEAVY_MS, at: (t) => t === 45_000 && (early = rig.stored.get(START_KEY) ?? null) });
+    assert.equal(early, null, 'nothing remembered 30 s after the first lowering: it was being counter-checked');
     assert.equal(rig.stored.get(START_KEY).split(',').slice(0, 2).join(','), '1.00,0.50');
   } finally {
     delete globalThis.localStorage;
   }
+});
+
+test('a window resize: the start goes under the new size\'s key too', () => {
+  try {
+    const rig = startRig();
+    frames(rig);
+    assert.ok(rig.stored.get(START_KEY));
+    rig.state.display = '1200x800@2';
+    rig.tuner.resized();
+    frames(rig, { from: 61_000, to: 100_000, warmUntil: 0 });
+    assert.equal(rig.stored.get('dd_tune_start2:1200x800@2')?.split(',').slice(0, 2).join(','), '1.00,');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test('a device that never reaches the rate (25 fps at its floor, no GPU timing) remembers the floor where the last resort fired, and the next load starts there', () => {
+  try {
+    const one = startRig({ taaScale: null, scale: 0.6 });
+    one.state.fired = 0;
+    for (let t = 1000; t <= 90_000; t += 1000) one.report(t, { gpuMs: null, fps: one.state.scale > 0.55 ? 25 : 30 });
+    assert.equal(one.state.scale, 0.5);
+    assert.equal(one.stored.get(START_KEY)?.split(',').slice(0, 2).join(','), '0.50,');
+    const two = startRig({ taaScale: null, scale: 0.6, stored: new Map(one.stored) });
+    two.report(1000, { gpuMs: null, fps: 30 });
+    assert.equal(two.state.scale, 0.5, 'resumed at the floor');
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+// The adapter through the opening itself (reports from 3 s, not from the
+// grace's end).
+test('the opening, through the adapter: 40 fps at the floor fires no last resort until the grace is over; under 36 fps lowers in it', () => {
+  const settings = fakeSettings({ taaScale: null });
+  const fired = [];
+  let now = 0;
+  const tuner = new Tuner({ settings, post: () => {}, log: () => {}, onStruggling: (f) => fired.push(now), now: () => now });
+  tuner.ready();
+  for (now = 3000; now <= 30_000; now += 1000) tuner.report({ summary: { gpuMs: 25 * (now % 2000 ? 1.001 : 0.999), fps: 40, refreshMs: 16.67 } }, false);
+  assert.deepEqual(fired, [OPENING_GRACE_MS + 7000], 'eight reports at the floor once the grace is over');
+  const posted = [];
+  const heavy = fakeSettings({ taaScale: 0.67 });
+  now = 0;
+  const two = new Tuner({ settings: heavy, post: (m) => posted.push({ ...m, now }), log: () => {}, onStruggling: () => {}, now: () => now });
+  two.ready();
+  for (now = 3000; now <= 6000; now += 1000) two.report({ summary: { gpuMs: 40 * (now % 2000 ? 1.001 : 0.999), fps: 25, refreshMs: 16.67 } }, false);
+  assert.deepEqual(posted.map((m) => m.now), [5000], 'the third report under 36 fps');
 });

@@ -58,19 +58,42 @@
 //!   ~16.9 ms whatever the scale (TAA 67%, 50%, the canvas at 85%), and each
 //!   load's lowering was remembered and resumed, the next load lower again.
 //!   The escape hatch: the frame rate under [`OPENING_CRISIS_FPS_SHARE`] of
-//!   its target for [`OPENING_CRISIS_REPORTS`] reports in a row is not
-//!   warm-up, and lowers as missed frames do.
+//!   its target (36 fps) for [`OPENING_CRISIS_REPORTS`] reports in a row is
+//!   not warm-up, and lowers as missed frames do.
+//! - **Missed frames** are counted on the frame rate, smoothed as the GPU
+//!   time is (EMA [`STATS_EMA`]): a report whose rate is rising and heading
+//!   (the report before plus the change over the smoothing) for the line is
+//!   recovering, not missing (the smoothing still carrying a lowering's or a
+//!   warm-up's end: 56.4 fps three reports after a lowering that fixed the
+//!   frame outright no longer takes a second lever).
 //! - **A lowering on missed frames must show it helps.** At the next judged
-//!   report the frame rate must have risen by [`RATE_CAP_GAIN`]: if it has,
-//!   and it holds, the lowering is proven ([`TunePolicy::start_proven`]: an
-//!   adapter remembers a start only then); risen but still missing, the next
-//!   lowering may follow. If it has not risen, it was not the pixels: the
-//!   levers go back to where they were before it (a canvas move that counts
-//!   toward [`MOVE_BUDGET`]), no other lever is tried, and missed frames
-//!   move nothing more, nor count toward the last resort, until the canvas
-//!   size, the mode or the cost changes (a throttled page, a 50 Hz display,
-//!   a 30 fps cap, a GPU still warming up). While the frame rate does not
+//!   report in its context, where the frame rate is heading must be
+//!   [`RATE_CAP_GAIN`] over the lower of the reading and its heading when
+//!   the lowering was made (a rate still falling then is judged against
+//!   where it was going). Gained and holding, it is proven
+//!   ([`TunePolicy::start_proven`]: an adapter remembers a start only
+//!   then); gained but still missing, the next lowering may follow. Not
+//!   gained, it was not the pixels: the levers (and the failed scales) go
+//!   back to where they were before it (a canvas move that counts toward
+//!   [`MOVE_BUDGET`]), no other lever is tried, and missed frames move
+//!   nothing more, nor count toward the last resort, until the frame rate
+//!   holds [`CAP_CLEAR_REPORTS`] reports, or for [`FAILED_TTL_MS`] (twice
+//!   as long each time), or the canvas size, the mode or the cost changes (a
+//!   throttled page, a 50 Hz display, a 30 fps low-power cap, a GPU still
+//!   warming up). No verdict in another context: the lowering stays
+//!   unproven until its own context holds. While the frame rate does not
 //!   hold, nothing is raised past [`GPU_AIM`] and no trial is made.
+//! - **An early lowering is counter-checked.** One made within
+//!   [`EARLY_LOWERING_MS`] of the opening's start (not under the escape
+//!   hatch) may have been "proven" by a GPU stepping up just after it (a
+//!   step-up 12.5–18 s in: the ratchet again, one way without GPU timing).
+//!   Proven, it goes back once a grace, at a quiet moment at least
+//!   [`RAISE_WARMUP_MS`] after the opening's start (TAA's lever at any
+//!   moment: no resize); only missed frames lower it again, and
+//!   [`RECHECK_HOLD_MS`] held in its context proves the levers put back.
+//! - **The last resort's floor** ([`TunePolicy::floor_start`]): a device
+//!   that never reaches the rate settles where every lever was tried; an
+//!   adapter may remember that as the start without the rate holding.
 //! - **Raise** when the cost at the raised scale, predicted with
 //!   [`RAISE_FIXED_SHARE`] (how much slower than the pixel count the cost
 //!   grows; a measured pair's share once there is one), keeps every context
@@ -189,15 +212,33 @@ pub const RATE_CAP_GAIN: f64 = 1.03;
 /// in a row after it, ~13 s at the earliest.
 pub const OPENING_GRACE_MS: f64 = 12_000.0;
 /// The opening's escape hatch: a frame rate under this share of its target
-/// (30 fps at 60) ...
-pub const OPENING_CRISIS_FPS_SHARE: f64 = 0.5;
+/// (36 fps at 60) ...
+pub const OPENING_CRISIS_FPS_SHARE: f64 = 0.6;
 /// ... this many reports in a row lowers as missed frames do. Not warm-up:
 /// a slow power state makes the same frame at most [`FLIP_MAX`] times
-/// dearer (1.35–1.4 measured), so a frame at half the rate would still miss
-/// it in the fast state (33.3 / 1.6 = 20.8 ms over 16.7); and the stats'
-/// smoothed rate only falls under half after two windows near standstill,
-/// so three in a row is three seconds or more of it, not a compile hitch.
+/// dearer (1.35–1.4 measured), so a frame under 36 fps (over 27.8 ms) would
+/// still miss the budget in the fast state (27.8 / 1.6 = 17.4 ms over
+/// 16.7); and three reports in a row is three seconds or more of it (the
+/// stats' smoothed rate falls that far only after two bad windows), not a
+/// compile hitch. Such a lowering is not counter-checked.
 pub const OPENING_CRISIS_REPORTS: u32 = 3;
+/// A lowering on missed frames made within this long (ms) of the opening's
+/// start (outside a crisis) is counter-checked before it is proven: the
+/// GPU may step up on its own later than the grace (12.5–18 s simulated),
+/// just after the lowering, and its step-up then reads as the lowering's
+/// gain. Once proven, at a quiet moment at least [`RAISE_WARMUP_MS`] after
+/// the opening's start, the levers go back (once a grace); only missed
+/// frames again lower them.
+pub const EARLY_LOWERING_MS: f64 = 30_000.0;
+/// A counter-check's levers back, the frame rate held this long (ms) with
+/// no frame missed: the start is proven there.
+pub const RECHECK_HOLD_MS: f64 = 5000.0;
+/// A capped frame rate (a lowering that gained nothing) clears after this
+/// many reports in a row with the frame rate held, and otherwise counts for
+/// [`FAILED_TTL_MS`], twice as long each time this session (up to
+/// [`FAILED_TTL_MAX_MS`]): a temporary cap (a 30 fps low-power mode, a
+/// throttled page) never turns tuning off for good.
+pub const CAP_CLEAR_REPORTS: u32 = 3;
 /// The GPU time alone, while it reads a slow power state: this many reports
 /// in a row before a canvas above native comes down.
 pub const HEAVY_HOLD_REPORTS: u32 = 5;
@@ -473,16 +514,46 @@ struct Failed {
     ttl: f64,
 }
 
-/// A lowering on missed frames, until the frame rate holds after it: where
-/// the levers were before it, and the frame rate it was made at. `pending`:
-/// the next judged report says whether it gained (cleared by a restart: the
-/// rate before it is stale then).
+/// Where the levers were, and what the tuner remembered of failures then
+/// (a lowering marks the scale it left as failed; going back restores this).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Probe {
+struct Levers {
     canvas: f64,
     taa: Option<f64>,
+    failed_canvas: Option<Failed>,
+    failed_taa: Option<Failed>,
+    canvas_fails: u32,
+    taa_fails: u32,
+}
+
+/// A lowering on missed frames, until the frame rate holds after it.
+/// `before`: the levers before it (where a lowering that gains nothing goes
+/// back); `origin`: before the first of a chain of lowerings, each gaining
+/// but still short (where a counter-check puts them). `fps`: the frame rate
+/// it is judged against, the lower of the reading and its heading when it
+/// was made. `pending`: the next judged report in `context` gives the
+/// verdict (cleared by a restart or a context change: the rate before is no
+/// measure then). `early`: the chain began within [`EARLY_LOWERING_MS`] of
+/// the opening, outside a crisis: proven, it is counter-checked first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Probe {
+    before: Levers,
+    origin: Levers,
     fps: Option<f64>,
     pending: bool,
+    context: TuneContext,
+    early: bool,
+}
+
+/// An early lowering that gained and held, being counter-checked: the levers
+/// go back to `origin` at a quiet moment (`back_at`), and only missed frames
+/// again lower them; [`RECHECK_HOLD_MS`] with the frame rate held there in
+/// the lowering's `context` and the start is proven at the higher levers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Recheck {
+    origin: Levers,
+    back_at: Option<f64>,
+    context: TuneContext,
 }
 
 /// A lowering on the GPU time alone, until a settled reading in the same
@@ -565,6 +636,21 @@ pub struct TunePolicy {
     grace_from: Option<f64>,
     /// Reports in a row under [`OPENING_CRISIS_FPS_SHARE`] in the opening.
     crisis_count: u32,
+    /// The frame rate of the report before (for its heading).
+    last_fps: Option<f64>,
+    /// An early lowering being counter-checked, and whether one has been
+    /// since the grace began (once per grace).
+    recheck: Option<Recheck>,
+    rechecked: bool,
+    /// When the frame rate was last found capped, for how long it counts,
+    /// how many times this session; reports in a row with it held.
+    capped_at: f64,
+    capped_ttl: f64,
+    caps: u32,
+    hold_count: u32,
+    /// The levers at which the last resort fired (canvas, TAA): a start an
+    /// adapter may remember without the frame rate holding.
+    floor: Option<(f64, Option<f64>)>,
     /// The first judged report (for [`MENU_ALONE_MS`]).
     first_at: Option<f64>,
     /// A report in play has come.
@@ -693,7 +779,17 @@ impl TunePolicy {
     /// moved for a while), so a lowering that warm-up's end made look
     /// needed, or one that did not help, is never resumed.
     pub fn start_proven(&self) -> bool {
-        self.probe.is_none()
+        self.probe.is_none() && self.recheck.is_none()
+    }
+
+    /// The levers (canvas scale, TAA render scale; `None`: the mode's own)
+    /// at which the last resort fired, if it did since the last calibration
+    /// (0.1.9): every lever was tried higher this session, so an adapter may
+    /// remember them as the start while they are the levers in effect, the
+    /// frame rate held or not (a device that never reaches it would
+    /// otherwise replay its whole descent on every load).
+    pub fn floor_start(&self) -> Option<(f64, Option<f64>)> {
+        self.floor
     }
 
     /// How much dearer play reads than a menu at the same pixels, as learned
@@ -726,6 +822,7 @@ impl TunePolicy {
     pub fn restart(&mut self, now: f64) {
         self.rejudge(now);
         self.grace_from = Some(now);
+        self.rechecked = false;
     }
 
     /// Judge afresh from `now` on, without a grace (a resize, a slider move,
@@ -738,6 +835,8 @@ impl TunePolicy {
         self.over_count = 0;
         self.advice = None;
         self.last_gpu = None;
+        self.last_fps = None;
+        self.hold_count = 0;
         if let Some(probe) = self.probe.as_mut() {
             probe.pending = false;
             probe.fps = None;
@@ -754,6 +853,7 @@ impl TunePolicy {
         self.failed_canvas = None;
         self.failed_taa = None;
         self.rate_capped = false;
+        self.caps = 0;
         self.check = None;
         self.gpu_probe = None;
         self.gpu_lowering_off = false;
@@ -776,6 +876,8 @@ impl TunePolicy {
         self.advised = false;
         self.check = None;
         self.probe = None;
+        self.recheck = None;
+        self.floor = None;
         self.failed_canvas = None;
         self.failed_taa = None;
         self.canvas_fails = 0;
@@ -792,6 +894,7 @@ impl TunePolicy {
         self.gpu_probe = None;
         self.gpu_lowering_off = false;
         self.rate_capped = false;
+        self.caps = 0;
         self.rejudge(now);
     }
 
@@ -882,6 +985,13 @@ impl TunePolicy {
                 _ => false,
             };
         self.last_gpu = gpu;
+        // The frame rate is smoothed as the GPU time is: where it is heading.
+        let prev_fps = self.last_fps;
+        self.last_fps = fps;
+        let fps_heading = match (fps, prev_fps) {
+            (Some(fps), Some(prev)) => Some(prev + (fps - prev) / STATS_EMA),
+            _ => None,
+        };
         if now - self.tuned_at < TUNE_GAP_MS {
             return out;
         }
@@ -889,8 +999,26 @@ impl TunePolicy {
         let target = 1000.0 / budget;
         let taa = view.taa_scale.map(|own| self.taa_scale.unwrap_or(own));
         let fps_holds = fps.is_some_and(|fps| fps >= target * FPS_MISS_SHARE);
+        // A capped frame rate clears once the rate holds a few reports, or
+        // when its time is up.
+        self.hold_count = if fps_holds { self.hold_count + 1 } else { 0 };
+        if self.rate_capped
+            && (self.hold_count >= CAP_CLEAR_REPORTS || now - self.capped_at > self.capped_ttl)
+        {
+            self.rate_capped = false;
+        }
+        // Rising toward the line, by where the smoothed rate is heading: the
+        // smoothing still carrying a lowering's (or warm-up's) end, not a
+        // frame being missed (the frame rate's `catching_up`).
+        let recovering = match (fps, prev_fps, fps_heading) {
+            (Some(fps), Some(prev), Some(heading)) => {
+                fps > prev && heading >= target * FPS_MISS_SHARE
+            }
+            _ => false,
+        };
         // In the opening, missed frames are warm-up's, unless the frame rate
-        // is under half for OPENING_CRISIS_REPORTS reports in a row.
+        // is under OPENING_CRISIS_FPS_SHARE for OPENING_CRISIS_REPORTS
+        // reports in a row.
         let crisis =
             !self.rate_capped && fps.is_some_and(|fps| fps < target * OPENING_CRISIS_FPS_SHARE);
         self.crisis_count = if opening && crisis {
@@ -912,38 +1040,91 @@ impl TunePolicy {
             return out;
         }
         self.moves.retain(|at| now - at < MOVE_WINDOW_MS);
-        // A lowering on missed frames must gain frame rate. If it did and
-        // the rate holds, it is proven; if it did not, it was not the
-        // pixels: the levers go back to where they were before it, and
-        // missed frames move nothing more (no other lever is tried). A
-        // report without a frame rate gives no verdict.
+        // A lowering on missed frames must gain frame rate, judged on where
+        // the smoothed rate is heading against the lower of the reading and
+        // its heading when it was made (a rate still falling then). If it
+        // gained and the rate holds, it is proven (an early one is
+        // counter-checked first); if it did not gain, it was not the pixels:
+        // the levers go back to where they were before it, no other lever is
+        // tried, and missed frames move nothing more for a while. No verdict
+        // without a frame rate, nor in another context than the lowering's
+        // (its rate is no baseline there: the lowering stays unproven).
         if let Some(probe) = self.probe.filter(|p| p.pending && fps.is_some()) {
-            let gained = matches!((fps, probe.fps), (Some(now_fps), Some(was)) if now_fps > was * RATE_CAP_GAIN);
-            if gained {
-                self.probe = (!fps_holds).then_some(Probe {
+            if probe.context != context {
+                self.probe = Some(Probe {
                     pending: false,
+                    fps: None,
                     ..probe
                 });
             } else {
-                self.probe = None;
-                self.rate_capped = true;
-                self.over_count = 0;
-                if (view.scale - probe.canvas).abs() >= 0.01 {
-                    self.counted_canvas(probe.canvas, now, &mut out);
+                let rate = fps_heading.or(fps);
+                let gained = matches!((rate, probe.fps), (Some(rate), Some(was)) if rate > was * RATE_CAP_GAIN);
+                if !gained {
+                    self.probe = None;
+                    self.over_count = 0;
+                    self.cap_rate(now);
+                    self.restore(probe.before, view, taa, now, &mut out);
+                    return out;
                 }
-                if let (Some(was), Some(current)) = (probe.taa, taa) {
-                    if (current - was).abs() >= 0.01 {
-                        self.move_taa(was, now, &mut out);
-                    }
+                if fps_holds {
+                    self.settle(probe);
+                } else {
+                    self.probe = Some(Probe {
+                        pending: false,
+                        ..probe
+                    });
                 }
-                return out;
             }
-        } else if self.probe.is_some() && fps_holds && !opening {
+        } else if let Some(probe) = self
+            .probe
+            .filter(|p| !p.pending && p.context == context && fps_holds && !opening)
+        {
             // Gained but still short then, or judged afresh since: the frame
             // rate holds at these levers now.
-            self.probe = None;
+            self.settle(probe);
         }
         let raise_ok = may_raise || self.raise_until.is_some_and(|until| now <= until);
+        // A counter-check: an early lowering that held goes back at a quiet
+        // moment (TAA's lever any time: no resize); back and held, proven.
+        if let Some(recheck) = self.recheck {
+            match recheck.back_at {
+                None => {
+                    let origin = recheck.origin;
+                    let canvas_up = origin.canvas > view.scale + 0.01;
+                    let taa_up = matches!((origin.taa, taa), (Some(o), Some(t)) if o > t + 0.01);
+                    if !canvas_up && !taa_up {
+                        // Back up already (raised by the figures).
+                        self.recheck = None;
+                    } else if !opening
+                        && self
+                            .grace_from
+                            .is_some_and(|at| now - at >= RAISE_WARMUP_MS)
+                        && fps_holds
+                        && !self.rate_capped
+                        && self.check.is_none()
+                        && (raise_ok || !canvas_up)
+                    {
+                        self.rechecked = true;
+                        self.recheck = Some(Recheck {
+                            back_at: Some(now),
+                            ..recheck
+                        });
+                        self.over_count = 0;
+                        self.restore(origin, view, taa, now, &mut out);
+                        return out;
+                    }
+                }
+                Some(at) => {
+                    if context == recheck.context
+                        && fps_holds
+                        && self.over_count == 0
+                        && now - at >= RECHECK_HOLD_MS
+                    {
+                        self.recheck = None;
+                    }
+                }
+            }
+        }
         let reading = gpu.map(|ms| Sample {
             at: now,
             pixels: view.native_pixels * view.scale * view.scale,
@@ -966,8 +1147,10 @@ impl TunePolicy {
             .filter(|_| settled && self.changed_at.is_none_or(|at| now - at >= RAISE_SETTLE_MS))
             .map(|gpu| heading.map_or(gpu, |heading| gpu.max(heading)));
         let slow = self.observe(reading, sample, now);
-        let missed = !self.rate_capped && fps.is_some_and(|fps| fps < target * FPS_MISS_SHARE);
-        let holding = !self.rate_capped && fps.is_some_and(|fps| fps >= target * FPS_MISS_SHARE);
+        let missed = !self.rate_capped
+            && !recovering
+            && fps.is_some_and(|fps| fps < target * FPS_MISS_SHARE);
+        let holding = !self.rate_capped && fps_holds;
         // A lowering on the GPU time alone: did the reading fall as the
         // pixels did? If not, back, and the GPU time alone lowers no more.
         if let (Some(probe), Some(sample)) = (
@@ -1046,6 +1229,7 @@ impl TunePolicy {
             None => {
                 let over = !self.rate_capped
                     && !excused
+                    && !recovering
                     && fps.is_some_and(|fps| fps < target * NO_TIMING_FPS_SHARE);
                 self.over_count = if over { self.over_count + 1 } else { 0 };
                 if self.over_count >= 2 && !held_back {
@@ -1125,7 +1309,7 @@ impl TunePolicy {
             let trial = self.check.and_then(|check| check.trial.map(|t| (check, t)));
             self.check = None;
             self.pending = None;
-            let before = (view.scale, taa);
+            let before = self.levers(view.scale, taa);
             if let Some((check, trial)) = trial {
                 // A trial that reads heavy before its verdict (or failed and
                 // waiting for a good moment): back where it came from.
@@ -1145,11 +1329,24 @@ impl TunePolicy {
                 // or not: a reading the same at every scale is not pixels).
                 self.lower(lowering, budget, now, view, taa, context, &mut out);
                 if out.canvas.is_some() || out.taa.is_some() {
+                    // Judged against the lower of the reading and its
+                    // heading (a rate still falling as it was made). Early
+                    // (not a crisis): counter-checked once proven. A chain
+                    // of lowerings keeps its origin.
+                    let early = !(opening && crisis)
+                        && !self.rechecked
+                        && self
+                            .grace_from
+                            .is_some_and(|at| now - at < EARLY_LOWERING_MS);
+                    let chain = self.probe.filter(|p| !p.pending);
+                    self.recheck = None;
                     self.probe = Some(Probe {
-                        canvas: before.0,
-                        taa: before.1,
-                        fps,
+                        before,
+                        origin: chain.map_or(before, |p| p.origin),
+                        fps: fps.map(|fps| fps_heading.map_or(fps, |h| fps.min(h))),
                         pending: true,
+                        context,
+                        early: early || chain.is_some_and(|p| p.early),
                     });
                 }
             }
@@ -1207,6 +1404,68 @@ impl TunePolicy {
             next
         };
         on_grid(next, step)
+    }
+
+    /// The levers as they are, with the failures remembered now.
+    fn levers(&self, canvas: f64, taa: Option<f64>) -> Levers {
+        Levers {
+            canvas,
+            taa,
+            failed_canvas: self.failed_canvas,
+            failed_taa: self.failed_taa,
+            canvas_fails: self.canvas_fails,
+            taa_fails: self.taa_fails,
+        }
+    }
+
+    /// Back to `levers`: the failures remembered then, the canvas (a move
+    /// that counts toward [`MOVE_BUDGET`]) and TAA's render scale.
+    fn restore(
+        &mut self,
+        levers: Levers,
+        view: &TuneView,
+        taa: Option<f64>,
+        now: f64,
+        out: &mut TuneOutcome,
+    ) {
+        self.failed_canvas = levers.failed_canvas;
+        self.failed_taa = levers.failed_taa;
+        self.canvas_fails = levers.canvas_fails;
+        self.taa_fails = levers.taa_fails;
+        if (view.scale - levers.canvas).abs() >= 0.01 {
+            self.counted_canvas(levers.canvas, now, out);
+        }
+        if let (Some(was), Some(current)) = (levers.taa, taa) {
+            if (current - was).abs() >= 0.01 {
+                self.move_taa(was, now, out);
+            }
+        }
+        self.moved_at = None;
+    }
+
+    /// The frame rate is capped by something else (a lowering gained
+    /// nothing): missed frames move nothing until it clears
+    /// ([`CAP_CLEAR_REPORTS`], or its time, doubling each time).
+    fn cap_rate(&mut self, now: f64) {
+        self.rate_capped = true;
+        self.caps += 1;
+        self.capped_at = now;
+        self.capped_ttl = (FAILED_TTL_MS * f64::from(1u32 << self.caps.saturating_sub(1).min(8)))
+            .min(FAILED_TTL_MAX_MS);
+        self.hold_count = 0;
+    }
+
+    /// A lowering that gained and holds: proven, or for an early one that
+    /// has had no counter-check this grace, counter-checked.
+    fn settle(&mut self, probe: Probe) {
+        self.probe = None;
+        if probe.early && !self.rechecked {
+            self.recheck = Some(Recheck {
+                origin: probe.origin,
+                back_at: None,
+                context: probe.context,
+            });
+        }
     }
 
     fn move_canvas(&mut self, scale: f64, now: f64, out: &mut TuneOutcome) {
@@ -1766,6 +2025,7 @@ impl TunePolicy {
             return None;
         }
         self.struggled = true;
+        self.floor = Some((view.scale, taa));
         Some(Struggle {
             gpu_ms: summary.gpu_ms,
             fps: summary.fps,
@@ -2401,9 +2661,9 @@ mod tests {
         assert!(!tuner.start_proven(), "awaits its verdict");
     }
 
-    // ... unless the frame rate is under half, three reports in a row.
+    // ... unless the frame rate is under 36 fps, three reports in a row.
     #[test]
-    fn the_opening_lowers_at_under_half_the_rate_after_three_reports() {
+    fn the_opening_lowers_under_the_crisis_line_after_three_reports() {
         let mut tuner = TunePolicy::new();
         tuner.ready(0.0);
         let view = retina();
@@ -2416,7 +2676,7 @@ mod tests {
         // A report over the line breaks the run.
         assert_eq!(
             tuner
-                .report(5000.0, &at(Some(30.0), 31.0), &view, false)
+                .report(5000.0, &at(Some(25.0), 40.0), &view, false)
                 .taa,
             None
         );
@@ -2522,8 +2782,16 @@ mod tests {
     /// whatever the scale until the GPU steps up at `warm_until`, then costs
     /// what the frame costs in the fast state (`a + b × MP × taa²`, the
     /// stats' EMA on both figures). Remembered as the adapters do: no move
-    /// for 30 s, the frame rate held, [`TunePolicy::start_proven`].
-    fn loads(count: u32, warm_until: f64, a: f64, b: f64, menu: bool) -> Vec<(f64, f64)> {
+    /// for 30 s, the frame rate held, [`TunePolicy::start_proven`]. Without
+    /// `timing`, no GPU figure (the frame rate alone; no raise path).
+    fn loads(
+        count: u32,
+        warm_until: f64,
+        a: f64,
+        b: f64,
+        menu: bool,
+        timing: bool,
+    ) -> Vec<(f64, f64)> {
         let mut start: (f64, f64) = (1.0, 0.67);
         let mut starts = Vec::new();
         for _ in 0..count {
@@ -2559,7 +2827,8 @@ mod tests {
                 } else {
                     0.997
                 };
-                let out = tuner.report(now, &at(Some(g * wobble), f), &view, menu);
+                let gpu_ms = timing.then_some(g * wobble);
+                let out = tuner.report(now, &at(gpu_ms, f), &view, menu);
                 if let Some(scale) = out.canvas {
                     view.scale = scale;
                 }
@@ -2577,22 +2846,29 @@ mod tests {
     }
 
     // The 2026-12-07 ratchet: the start went 1.00,0.50 → 0.85,0.50 →
-    // 0.75,0.50 over three loads. Now nothing is lowered at all, whether the
-    // GPU steps up at 6, 8, 10 or 12 s, a good moment or not. (Without the
-    // grace, a step-up at 6 s lands just after a lowering at 4 s, "proves"
-    // it, and the start ratchets: the verdict alone cannot tell warm-up's
-    // end from the lowering's effect.)
+    // 0.75,0.50 over three loads. Now no lower start is remembered, whether
+    // the GPU steps up at 6–12 s (inside the grace) or 12.5–18 s (after it:
+    // a lowering at 13 s is "proven" by the step-up itself, so an early one
+    // is counter-checked), with GPU timing or without (no raise path), a
+    // good moment or not. (Without the grace, a step-up at 6 s proves a
+    // lowering at 4 s; without the counter-check, one at 12.5–16 s proves a
+    // lowering at 13 s: 0.60 → 0.55 → 0.50 → 95% → 90% over five loads.)
     #[test]
     fn the_opening_never_ratchets_the_remembered_start_down() {
-        for warm_until in [6000.0, 8000.0, 10_000.0, 12_000.0] {
+        for warm_until in [
+            6000.0, 8000.0, 10_000.0, 12_000.0, 12_500.0, 13_000.0, 14_000.0, 15_000.0, 16_000.0,
+            17_000.0, 18_000.0,
+        ] {
             for menu in [true, false] {
-                let starts = loads(5, warm_until, 3.0, 1.875, menu);
-                assert!(
-                    starts
-                        .iter()
-                        .all(|&(c, t)| c >= 1.0 - 1e-9 && t >= 0.67 - 1e-9),
-                    "warm until {warm_until}, menu {menu}: {starts:?}"
-                );
+                for timing in [true, false] {
+                    let starts = loads(5, warm_until, 3.0, 1.875, menu, timing);
+                    assert!(
+                        starts
+                            .iter()
+                            .all(|&(c, t)| c >= 1.0 - 1e-9 && t >= 0.67 - 1e-9),
+                        "warm until {warm_until}, menu {menu}, timing {timing}: {starts:?}"
+                    );
+                }
             }
         }
     }
@@ -2602,12 +2878,69 @@ mod tests {
     // lower nothing more.
     #[test]
     fn a_needed_lowering_is_remembered_once_and_does_not_ratchet() {
-        let starts = loads(4, 12_000.0, 4.0, 6.0, false);
-        assert!(
-            (starts[0].1 - 0.5).abs() < 1e-9 && starts[0].0 >= 1.0 - 1e-9,
-            "{starts:?}"
+        for timing in [true, false] {
+            let starts = loads(4, 12_000.0, 4.0, 6.0, false, timing);
+            assert!(
+                starts[0].1 < 0.67 - 1e-9 && starts[0].0 >= 1.0 - 1e-9,
+                "timing {timing}: {starts:?}"
+            );
+            assert!(
+                starts.iter().all(|s| s == &starts[0]),
+                "timing {timing}: {starts:?}"
+            );
+        }
+    }
+
+    // A lowering that gains nothing goes back with the failures remembered
+    // before it (the scale it left is not left marked failed).
+    #[test]
+    fn a_reverted_lowering_restores_the_failed_scales() {
+        let mut tuner = TunePolicy::new();
+        tuner.ready(-60_000.0);
+        let view = retina();
+        tuner.report(3000.0, &at(Some(16.97), 55.0), &view, false);
+        assert_eq!(
+            tuner
+                .report(4000.0, &at(Some(16.95), 55.0), &view, false)
+                .taa,
+            Some(0.5)
         );
-        assert!(starts.iter().all(|s| s == &starts[0]), "{starts:?}");
+        assert!(tuner.failed_taa.is_some() && tuner.taa_fails == 1);
+        tuner.report(5000.0, &at(Some(16.97), 55.0), &view, false);
+        tuner.report(6000.0, &at(Some(16.95), 55.0), &view, false);
+        assert_eq!(
+            tuner
+                .report(7000.0, &at(Some(16.97), 55.0), &view, false)
+                .taa,
+            Some(0.67)
+        );
+        assert_eq!((tuner.failed_taa, tuner.taa_fails), (None, 0));
+    }
+
+    // A device that never reaches the rate: the levers at which the last
+    // resort fired are a start to remember.
+    #[test]
+    fn the_floor_where_the_last_resort_fired_is_a_start() {
+        let mut tuner = TunePolicy::new();
+        tuner.ready(-60_000.0);
+        let mut view = TuneView {
+            scale: 0.5,
+            taa_scale: None,
+            ..retina()
+        };
+        let mut fired = false;
+        for second in 3..30 {
+            let now = f64::from(second) * 1000.0;
+            let out = tuner.report(now, &at(None, 25.0), &view, false);
+            fired |= out.struggling.is_some();
+            if let Some(scale) = out.canvas {
+                view.scale = scale;
+            }
+        }
+        assert!(fired);
+        assert_eq!(tuner.floor_start(), Some((0.5, None)));
+        tuner.cost_changed(40_000.0);
+        assert_eq!(tuner.floor_start(), None);
     }
 
     // A GPU that cannot hold native: down at once, and never back up (no
