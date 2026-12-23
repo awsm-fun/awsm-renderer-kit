@@ -5,24 +5,24 @@ resolver = "2"
 members = ["crates/web", "crates/settings", "crates/stats", "examples/ui-harness"]
 
 [workspace.package]
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/awsm-fun/awsm-renderer-kit"
 rust-version = "1.85"
 
 [workspace.dependencies]
-awsm-renderer-kit-web = { path = "crates/web", version = "0.1.9" }
+awsm-renderer-kit-web = { path = "crates/web", version = "0.1.10" }
 
 # The renderer, with its default features: 0.46.0 does not build without
 # them (`animation` is referenced unconditionally). Cargo unifies features,
 # so an app keeps whatever else it turns on.
-awsm-renderer = "0.47.0"
-awsm-renderer-scene = { version = "0.47.0", default-features = false }
+awsm-renderer = "0.48.0"
+awsm-renderer-scene = { version = "0.48.0", default-features = false }
 # `anti_aliasing_to_scene` (the `scene` feature): the renderer's TAA options
 # as scene settings, without naming the renderer's `#[non_exhaustive]` enums.
 # An app that loads scenes depends on it already.
-awsm-renderer-scene-loader = { version = "0.47.0", default-features = false }
+awsm-renderer-scene-loader = { version = "0.48.0", default-features = false }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

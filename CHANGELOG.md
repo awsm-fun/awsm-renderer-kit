@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10
+
+Built for awsm-renderer 0.48.0. No changes to the kit itself.
+
 ## 0.1.9
 
 The auto-tuner is no longer fooled by the GPU's power states, chooses the
