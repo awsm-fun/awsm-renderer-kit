@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12
+
+Built for awsm-renderer 0.49.1. No changes to the kit itself.
+
 ## 0.1.11
 
 Built for awsm-renderer 0.49.0. No changes to the kit itself.
