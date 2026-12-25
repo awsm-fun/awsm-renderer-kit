@@ -7,7 +7,8 @@ use crate::{AaDefaults, AaMode, DeviceClass, ResolutionPolicy};
 /// An app's settings: which modes its menu offers, the default per device
 /// class, and the resolution policy. `Default` is the kit's policy: all
 /// seven modes, TAA on a desktop, Off on a touch device and on a software
-/// GPU, and the shared resolution numbers.
+/// GPU, and the shared resolution numbers. An app that draws with the
+/// renderer's forward path starts from [`Self::forward`] instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsConfig {
@@ -29,6 +30,21 @@ impl Default for SettingsConfig {
 }
 
 impl SettingsConfig {
+    /// For an app built with awsm-renderer's `OpaquePath::Forward`, which has
+    /// no TAA and refuses to start with it: Off, SMAA and MSAA 4×, with MSAA
+    /// on a desktop. Off on a touch device and on a software GPU, as in the
+    /// `Default`.
+    pub fn forward() -> Self {
+        Self {
+            modes: vec![AaMode::Off, AaMode::Smaa, AaMode::Msaa],
+            defaults: AaDefaults {
+                desktop: AaMode::Msaa,
+                ..AaDefaults::default()
+            },
+            ..Self::default()
+        }
+    }
+
     /// Whether the menu offers `mode`.
     pub fn offers(&self, mode: AaMode) -> bool {
         self.modes.contains(&mode)
@@ -104,6 +120,24 @@ mod tests {
         coarse: true,
         software: false,
     };
+
+    #[test]
+    fn forward_has_every_mode_but_taa() {
+        let config = SettingsConfig::forward();
+        for mode in AaMode::ALL {
+            assert_eq!(config.offers(mode), !mode.is_taa(), "{mode:?}");
+        }
+        // Not from a link, not from a choice stored before the switch, and not
+        // as a default.
+        assert_eq!(
+            config.initial_aa(DESKTOP, 2.0, Some("taa"), Some("taa-quality")),
+            (AaMode::Msaa, AaSource::Default)
+        );
+        assert_eq!(
+            config.initial_aa(PHONE, 2.0, Some("taa"), None),
+            (AaMode::Off, AaSource::Default)
+        );
+    }
 
     #[test]
     fn initial_mode_precedence() {

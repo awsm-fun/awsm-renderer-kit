@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.15
+
+`SettingsConfig::forward()`, for apps built with awsm-renderer's forward path:
+Off, SMAA and MSAA 4×. That path has no TAA and refuses to start with it, and
+the `Default` settings pick TAA on a desktop. Nothing else changes.
+
 ## 0.1.14
 
 Built for awsm-renderer 0.50.0. No changes to the kit itself. What an app will
