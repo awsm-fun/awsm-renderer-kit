@@ -10,7 +10,7 @@ app used to copy by hand, in one place:
 | `awsm-renderer-kit-web` (crate, internal) | localStorage, URL flags, `postMessage` and DOM helpers both crates share |
 | `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `tune.js`, `tune-banner.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
 
-Built for awsm-renderer **0.49.3**. MIT OR Apache-2.0.
+Built for awsm-renderer **0.50.0**. MIT OR Apache-2.0.
 
 Contents: [The shape](#the-shape) · [API](#api) · [Protocol](#protocol) ·
 [Depending on it](#depending-on-it) · [How to adopt](#how-to-adopt) ·

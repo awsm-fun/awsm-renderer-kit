@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.14
+
+Built for awsm-renderer 0.50.0. No changes to the kit itself. What an app will
+notice comes from the renderer: less GPU memory after start-up, transparent
+meshes blended in the right order again, and a new field,
+`RendererFeatures::opaque_path`, for code that lists every field.
+
 ## 0.1.13
 
 Built for awsm-renderer 0.49.3. No changes to the kit itself.
