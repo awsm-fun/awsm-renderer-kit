@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.16
+
+Built for awsm-renderer 0.50.2. No changes to the kit itself. Custom materials
+that use `sample_ibl` now load on the forward path, so an app with such a
+material can use `SettingsConfig::forward()`.
+
 ## 0.1.15
 
 `SettingsConfig::forward()`, for apps built with awsm-renderer's forward path:
