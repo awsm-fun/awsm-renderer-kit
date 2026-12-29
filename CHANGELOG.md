@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.18
+
+Built for awsm-renderer 0.52.0. No changes to the kit itself. What an app will
+notice comes from the renderer: custom materials that blend can be lit and
+shadowed like opaque ones, and removing the last light of a scene no longer
+leaves custom materials and fog lit by it.
+
 ## 0.1.17
 
 Built for awsm-renderer 0.51.0. No changes to the kit itself. What an app will
