@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.17
+
+Built for awsm-renderer 0.51.0. No changes to the kit itself. What an app will
+notice comes from the renderer: less GPU memory for geometry and, on the default
+path, for the prep pass. An app that adds meshes over many frames replaces its
+geometry buffers more often; `Preallocation` avoids that.
+
 ## 0.1.16
 
 Built for awsm-renderer 0.50.2. No changes to the kit itself. Custom materials
