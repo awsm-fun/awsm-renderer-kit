@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.20
+
+Built for awsm-renderer 0.54.0. No changes to the kit itself. What an app will
+notice comes from the renderer: built-in PBR materials reflect the environment
+as much as they should, so polished metal, varnish, glazed tiles and clearcoat
+look shinier. Look at your scenes after updating.
+
 ## 0.1.19
 
 Built for awsm-renderer 0.53.0. No changes to the kit itself. New in the
