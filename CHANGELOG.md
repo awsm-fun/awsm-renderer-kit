@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.19
+
+Built for awsm-renderer 0.53.0. No changes to the kit itself. New in the
+renderer: a custom material can take part in screen-space reflections, with
+`material_reflect`.
+
 ## 0.1.18
 
 Built for awsm-renderer 0.52.0. No changes to the kit itself. What an app will
