@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.22
+
+Built for awsm-renderer 0.56.0. No changes to the kit itself. New in the
+renderer: the forward path is faster with many draws and needs less memory for
+shadows, the colour grade takes a LUT and a shader of your own, and blended
+surfaces can be combined without sorting (`Transparency::WeightedBlended`, off
+by default). An app that names every field of `RendererFeatures` has to add
+`forward_depth_prepass`.
+
 ## 0.1.21
 
 Built for awsm-renderer 0.55.0. No changes to the kit itself. New in the
