@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.21
+
+Built for awsm-renderer 0.55.0. No changes to the kit itself. New in the
+renderer: a colour grade for the finished picture, `post_process.grade`, off by
+default. An app that names every field of `PostProcessing` has to add `grade`.
+
 ## 0.1.20
 
 Built for awsm-renderer 0.54.0. No changes to the kit itself. What an app will
