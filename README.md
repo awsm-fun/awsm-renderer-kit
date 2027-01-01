@@ -821,9 +821,13 @@ times and reports what each costs.
   `?visibility` and `?prepass` are for one visit.
 - **Forward** has no TAA, no screen-space reflections, no contact shadows and
   no screen-space shadow mask. Those switches are not offered there, and
-  `Drawing::settings` swaps TAA for MSAA 4×.
+  `Drawing::settings` swaps TAA for MSAA 4×. Defaults of the app's own that
+  aren't TAA stay.
 - **A cost** is the median of three rounds, each with and without. What is
   smaller than the spread between rounds is reported as noise.
+- **The total** is the median of every time the picture was measured as set, in
+  turns with all the rest, and its range is beside it: the GPU changes its
+  speed while that goes on ([GPU power states](#gpu-power-states)).
 
 The worker:
 
@@ -872,6 +876,10 @@ Then, on both (Rust: `handle_js`, `settings_row`, `is_measuring`):
   `graphics.stats(msg)`, and to the auto-tuner only when not
   `graphics.isMeasuring()`.
 - `graphics.ready()` and `graphics.loading()` beside the Settings' own.
+- `graphics.lost()` when the GPU is gone for good (`on_device_lost` in the
+  worker). What was switched may be why, and would be sent again on every
+  visit, so it is forgotten. It returns whether something was being tried: a
+  game that remembers to start lighter next time then shouldn't.
 - `graphics.settingsRow()` in the Settings' extra rows, and `graphics.rows()`
   in the stats panel's `gpu` group.
 - A game that pauses for its Settings pauses while `graphics.isOpen()`, too.

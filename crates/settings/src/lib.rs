@@ -58,9 +58,9 @@ pub use aa::{
 pub use banner::{TuneBannerUi, TUNE_BANNER_CSS};
 pub use config::{show_quality_notice, AaSource, SettingsConfig};
 pub use graphics::{
-    Cost, Drawing, GraphicsReport, GraphicsToPage, GraphicsToWorker, Measured, SwitchCost,
-    SwitchInfo, Switches, DRAWING_SWITCHES, GRAPHICS_CSS, MEASURE_ROUNDS, MEASURE_SAMPLES,
-    MEASURE_SETTLE, MEASURE_TAA_SCALES, SWITCHES,
+    Base, Cost, Drawing, GraphicsReport, GraphicsToPage, GraphicsToWorker, Measured, Probe,
+    SwitchCost, SwitchInfo, Switches, DRAWING_SWITCHES, GRAPHICS_CSS, MEASURE_ROUNDS,
+    MEASURE_SAMPLES, MEASURE_SETTLE, MEASURE_TAA_SCALES, SWITCHES,
 };
 pub use protocol::{
     GpuInfo, InitSettings, SettingsOptions, SettingsToPage, SettingsToWorker, KIT_VERSION,

@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-kit-ui-harness"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "awsm-renderer-settings",
  "awsm-renderer-stats",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-kit-web"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "js-sys",
  "serde",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-settings"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "awsm-renderer",
  "awsm-renderer-kit-web",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "awsm-renderer-stats"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "awsm-renderer",
  "awsm-renderer-kit-web",

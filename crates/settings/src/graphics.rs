@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::SettingsConfig;
+use crate::{AaDefaults, AaMode, SettingsConfig};
 
 /// Switches by name. In a `graphics` message: only the changed ones.
 pub type Switches = BTreeMap<String, bool>;
@@ -131,15 +131,31 @@ impl Drawing {
         }
     }
 
-    /// `config` for this path: the forward one has no TAA, so MSAA takes its
-    /// place. The resolution policy stays the app's.
+    /// `config` for this path. The forward one has no TAA: MSAA takes its
+    /// place in the menu, and where TAA is a default, that of
+    /// [`SettingsConfig::forward`] does (MSAA on a desktop, else Off).
+    /// Everything else stays the app's.
     pub fn settings(self, config: SettingsConfig) -> SettingsConfig {
         if !self.forward {
             return config;
         }
+        let mut modes = Vec::new();
+        for mode in config.modes {
+            let mode = if mode.is_taa() { AaMode::Msaa } else { mode };
+            if !modes.contains(&mode) {
+                modes.push(mode);
+            }
+        }
+        let without = SettingsConfig::forward().defaults;
+        let pick = |wanted: AaMode, instead| if wanted.is_taa() { instead } else { wanted };
         SettingsConfig {
+            modes,
+            defaults: AaDefaults {
+                desktop: pick(config.defaults.desktop, without.desktop),
+                coarse: pick(config.defaults.coarse, without.coarse),
+                software: pick(config.defaults.software, without.software),
+            },
             resolution: config.resolution,
-            ..SettingsConfig::forward()
         }
     }
 
@@ -205,6 +221,35 @@ impl Measured {
     }
 }
 
+/// The picture as set, from every time it was measured: the middle one of
+/// each figure. A GPU changes its speed while that goes on, so no single time
+/// stands for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Base {
+    pub gpu_ms: Option<f64>,
+    pub cpu_ms: f64,
+    pub frame_ms: f64,
+    /// The lowest and the highest [`Measured::figure`].
+    pub range: (f64, f64),
+}
+
+impl Base {
+    pub fn of(all: &[Measured]) -> Self {
+        let middle = |values: Vec<f64>| (!values.is_empty()).then(|| Cost::of(&values).ms);
+        let each = |figure: fn(&Measured) -> f64| all.iter().map(figure).collect::<Vec<_>>();
+        let figures = each(Measured::figure);
+        Self {
+            gpu_ms: middle(all.iter().filter_map(|one| one.gpu_ms).collect()),
+            cpu_ms: middle(each(|one| one.cpu_ms)).unwrap_or_default(),
+            frame_ms: middle(each(|one| one.frame_ms)).unwrap_or_default(),
+            range: (
+                figures.iter().copied().reduce(f64::min).unwrap_or_default(),
+                figures.iter().copied().reduce(f64::max).unwrap_or_default(),
+            ),
+        }
+    }
+}
+
 /// A figure, and half of what lies between the rounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cost {
@@ -255,14 +300,23 @@ pub struct SwitchCost {
     pub cost: Cost,
 }
 
+/// The same picture drawn another way, in turns with the picture as set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Probe {
+    pub label: String,
+    pub cost: Cost,
+    /// The picture as set, the middle one of its turns.
+    pub as_set: f64,
+}
+
 /// What [`GraphicsReport::text`] is made of.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GraphicsReport {
     pub title: String,
     pub about: Vec<(String, String)>,
-    pub base: Measured,
+    pub base: Base,
     pub switches: Vec<SwitchCost>,
-    pub probes: Vec<(String, Cost)>,
+    pub probes: Vec<Probe>,
 }
 
 impl GraphicsReport {
@@ -275,7 +329,10 @@ impl GraphicsReport {
         out.push(String::new());
         out.push(line(
             "Everything as set, GPU",
-            &self.base.gpu_ms.map_or("n/a".into(), ms),
+            &self.base.gpu_ms.map_or("n/a".into(), |gpu| {
+                let (low, high) = self.base.range;
+                format!("{} ({low:.2} to {high:.2} along the way)", ms(gpu))
+            }),
         ));
         out.push(line("CPU, render thread", &ms(self.base.cpu_ms)));
         out.push(line("From frame to frame", &ms(self.base.frame_ms)));
@@ -305,10 +362,14 @@ impl GraphicsReport {
         if !self.probes.is_empty() {
             out.push(String::new());
             out.push("The same picture, drawn another way".into());
-            out.extend(self.probes.iter().map(|(label, cost)| {
+            out.extend(self.probes.iter().map(|probe| {
+                let (value, as_set) = (ms(probe.cost.ms), ms(probe.as_set));
                 line(
-                    &format!("  {label}"),
-                    &format!("{} ±{:.2}", ms(cost.ms), cost.error),
+                    &format!("  {}", probe.label),
+                    &format!(
+                        "{value} ±{:.2}   (as set, in turns with it: {as_set})",
+                        probe.cost.error
+                    ),
                 )
             }));
         }
@@ -346,7 +407,6 @@ pub const GRAPHICS_STYLE_ID: &str = "awsm-kit-graphics-style";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AaMode;
 
     const JS: &str = include_str!("../../../js/graphics.js");
 
@@ -436,6 +496,51 @@ mod tests {
     }
 
     #[test]
+    fn forward_keeps_what_the_app_chose_apart_from_taa() {
+        let forward = Drawing {
+            forward: true,
+            prepass: false,
+        };
+        // The kit's own defaults become the kit's own for forward.
+        let plain = forward.settings(SettingsConfig::default());
+        assert_eq!(plain, SettingsConfig::forward());
+        // A phone with MSAA stays one, and one with TAA goes without.
+        let mut config = SettingsConfig::default();
+        config.defaults.desktop = AaMode::TaaQuality;
+        config.defaults.coarse = AaMode::Msaa;
+        let kept = forward.settings(config.clone()).defaults;
+        assert_eq!((kept.desktop, kept.coarse), (AaMode::Msaa, AaMode::Msaa));
+        config.defaults.coarse = AaMode::TaaBalanced;
+        assert_eq!(
+            forward.settings(config.clone()).defaults.coarse,
+            AaMode::Off
+        );
+        // A menu of the app's own, in its order.
+        config.modes = vec![AaMode::Taa, AaMode::TaaQuality, AaMode::Off];
+        assert_eq!(forward.settings(config).modes, [AaMode::Msaa, AaMode::Off]);
+    }
+
+    #[test]
+    fn the_total_is_the_middle_one_not_the_first() {
+        let all = [18.0, 7.0, 7.5, 7.2, 7.1].map(|gpu| Measured {
+            gpu_ms: Some(gpu),
+            cpu_ms: 1.0,
+            frame_ms: 16.7,
+            ..Default::default()
+        });
+        let base = Base::of(&all);
+        assert_eq!((base.gpu_ms, base.range), (Some(7.2), (7.0, 18.0)));
+        assert_eq!((base.cpu_ms, base.frame_ms), (1.0, 16.7));
+        // Where the GPU is not timed.
+        let untimed = [20.0, 16.0].map(|frame_ms| Measured {
+            frame_ms,
+            ..Default::default()
+        });
+        let base = Base::of(&untimed);
+        assert_eq!((base.gpu_ms, base.range), (None, (16.0, 20.0)));
+    }
+
+    #[test]
     fn the_messages_are_the_js_pages_objects() {
         let text = r#"{"type":"graphics","id":3,"values":{"bloom":true}}"#;
         let message: GraphicsToWorker = serde_json::from_str(text).unwrap();
@@ -475,10 +580,19 @@ mod tests {
         };
         let text = GraphicsReport {
             title: "Game".into(),
-            base: Measured {
+            base: Base {
                 gpu_ms: Some(9.0),
+                range: (8.5, 12.0),
                 ..Default::default()
             },
+            probes: vec![Probe {
+                label: "Half as wide".into(),
+                cost: Cost {
+                    ms: 3.0,
+                    error: 0.1,
+                },
+                as_set: 8.9,
+            }],
             switches: vec![
                 row("Shadows", true, 0.2, 0.1),
                 row("Haze", true, 2.6, 3.0),
@@ -493,5 +607,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("+4.00 ±0.50   (off"), "{text}");
+        let total = "9.00 ms (8.50 to 12.00 along the way)";
+        let probe = "3.00 ms ±0.10   (as set, in turns with it: 8.90 ms)";
+        assert!(text.contains(total) && text.contains(probe), "{text}");
     }
 }

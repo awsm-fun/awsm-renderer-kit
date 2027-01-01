@@ -24,7 +24,7 @@ use web_sys::{
 
 use crate::graphics::GRAPHICS_STYLE_ID;
 use crate::{
-    AaMode, Cost, Drawing, GraphicsReport, GraphicsToPage, GraphicsToWorker, Measured,
+    AaMode, Base, Cost, Drawing, GraphicsReport, GraphicsToPage, GraphicsToWorker, Measured, Probe,
     SettingsPanel, SettingsStore, SettingsToWorker, SwitchCost, SwitchInfo, Switches,
     DRAWING_SWITCHES, GRAPHICS_CSS, MEASURE_ROUNDS, MEASURE_SAMPLES, MEASURE_SETTLE,
     MEASURE_TAA_SCALES, SWITCHES,
@@ -282,6 +282,24 @@ impl GraphicsPanel {
                 self.open();
             }
         }
+    }
+
+    /// The GPU is gone for good (`on_device_lost` in the worker), and only a
+    /// reload brings it back. Something that was tried here may be why, and
+    /// kept it would be sent again on every visit, and be too much again: so
+    /// it is all forgotten. Returns whether something was being tried: then
+    /// the device itself may be fine.
+    pub fn lost(&self) -> bool {
+        let mut tried = self.is_open();
+        for name in ["graphics", "forward", "prepass"] {
+            let key = self.inner.store.key(name);
+            tried |= storage::get(&key).is_some();
+            storage::remove(&key);
+        }
+        self.inner.changes.borrow_mut().clear();
+        self.show();
+        self.loading();
+        tried
     }
 
     /// From every stats report: the GPU group's headline, and the frame rate.
@@ -581,13 +599,40 @@ impl GraphicsPanel {
         }
     }
 
-    async fn probe(&self, label: &str) -> Result<(String, Cost), String> {
+    /// The picture as it is set, for the total, too.
+    async fn time_as_set(&self, all: &mut Vec<Measured>) -> Result<f64, String> {
+        let measured = self.time().await?;
+        let figure = measured.figure();
+        all.push(measured);
+        Ok(figure)
+    }
+
+    /// As set, and drawn another way.
+    async fn probe(
+        &self,
+        label: &str,
+        (share, aa, scale): (f64, Option<AaMode>, Option<f32>),
+        all: &mut Vec<Measured>,
+    ) -> Result<Probe, String> {
         self.state(&format!("{label}."));
-        let mut rounds = Vec::new();
-        for _ in 0..MEASURE_ROUNDS {
-            rounds.push(self.time().await?.figure());
+        let (mut as_set, mut another) = (Vec::new(), Vec::new());
+        for round in 0..MEASURE_ROUNDS {
+            // In turns, as for a switch.
+            for changed in [round % 2 == 1, round % 2 == 0] {
+                if changed {
+                    self.picture(share, aa, scale);
+                    another.push(self.time().await?.figure());
+                } else {
+                    self.picture_as_set();
+                    as_set.push(self.time_as_set(all).await?);
+                }
+            }
         }
-        Ok((label.to_string(), Cost::of(&rounds)))
+        Ok(Probe {
+            label: label.to_string(),
+            cost: Cost::of(&another),
+            as_set: Cost::of(&as_set).ms,
+        })
     }
 
     /// While costs are measured the picture is not the Settings': a share of
@@ -657,7 +702,8 @@ impl GraphicsPanel {
     async fn measure_all(&self) -> Result<GraphicsReport, String> {
         let set = self.values();
         self.apply(&set).await?;
-        let base = self.time().await?;
+        let mut all = Vec::new();
+        self.time_as_set(&mut all).await?;
         let rows = &self.inner.dom.rows;
         let mut switches = Vec::new();
         for row in rows.iter().filter(|row| set.contains_key(row.info.name)) {
@@ -674,16 +720,17 @@ impl GraphicsPanel {
             for round in 0..MEASURE_ROUNDS {
                 // As set and switched, then the other way round: whatever
                 // drifts, drifts for both.
-                let (first, second) = if round % 2 == 0 {
-                    (&set, &switched)
-                } else {
-                    (&switched, &set)
-                };
-                self.apply(first).await?;
-                let a = self.time().await?.figure();
-                self.apply(second).await?;
-                let b = self.time().await?.figure();
-                pairs.push(if round % 2 == 0 { (a, b) } else { (b, a) });
+                let mut pair = (0.0, 0.0);
+                for changed in [round % 2 == 1, round % 2 == 0] {
+                    if changed {
+                        self.apply(&switched).await?;
+                        pair.1 = self.time().await?.figure();
+                    } else {
+                        self.apply(&set).await?;
+                        pair.0 = self.time_as_set(&mut all).await?;
+                    }
+                }
+                pairs.push(pair);
             }
             let cost = Cost::of_switch(&pairs, on);
             let text = if cost.is_clear() {
@@ -701,19 +748,22 @@ impl GraphicsPanel {
         self.apply(&set).await?;
         let (aa, scale) = (self.inner.aa.get(), self.inner.taa_scale.get());
         let mut probes = Vec::new();
-        self.picture(0.5, aa, scale);
-        probes.push(self.probe("Half as wide and high").await?);
-        self.picture(1.0, Some(AaMode::Off), None);
-        probes.push(self.probe("Without anti-aliasing").await?);
+        let mut ways = vec![
+            ("Half as wide and high".to_string(), (0.5, aa, scale)),
+            (
+                "Without anti-aliasing".into(),
+                (1.0, Some(AaMode::Off), None),
+            ),
+        ];
         if scale.is_some() {
-            for scale in MEASURE_TAA_SCALES {
-                self.picture(1.0, aa, Some(scale));
+            ways.extend(MEASURE_TAA_SCALES.map(|scale| {
                 let label = format!("TAA drawing at {:.0}%", scale * 100.0);
-                probes.push(self.probe(&label).await?);
-            }
+                (label, (1.0, aa, Some(scale)))
+            }));
         }
-        self.picture_as_set();
-        probes.push(self.probe("As at the start").await?);
+        for (label, way) in ways {
+            probes.push(self.probe(&label, way, &mut all).await?);
+        }
         let mut about = self.rows();
         if let Some(window) = web_sys::window() {
             about.push((
@@ -728,7 +778,7 @@ impl GraphicsPanel {
         Ok(GraphicsReport {
             title: self.inner.title.clone(),
             about,
-            base,
+            base: Base::of(&all),
             switches,
             probes,
         })
@@ -835,7 +885,7 @@ fn build(container: &Element) -> Dom {
     on(&form, "submit", |event| event.prevent_default());
     let drawing = group(
         &form,
-        "How it is drawn (loads the game again)",
+        "How it is drawn (loads the page again)",
         &DRAWING_SWITCHES,
     );
     let rows = SWITCHES

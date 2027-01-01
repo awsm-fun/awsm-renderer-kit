@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.24
+
+Built for awsm-renderer 0.56.0. Advanced graphics, from using it in a dozen
+projects:
+
+- **New: `graphics.lost()`** (`GraphicsPanel::lost`). Call it when the GPU is
+  gone for good. A switch that was too much was sent again on every visit, and
+  was too much again, until `?reset`.
+- **`Drawing::settings` keeps the app's own anti-aliasing defaults and menu** on
+  the forward path, and replaces only TAA. Before, a default of MSAA for touch
+  devices became Off. An app that set its defaults again after the call can set
+  them before it now.
+- **A steadier report.** The total was timed once, at the start, while the GPU
+  was still changing its speed. It is now the median of every time the picture
+  was measured as set, with the range beside it, and the other ways of drawing
+  it are measured in turns with it. Measuring takes a few seconds longer.
+- `GraphicsReport`'s `base` is a `Base`, and its `probes` are `Probe`s.
+
 ## 0.1.23
 
 Built for awsm-renderer 0.56.0. New: **Advanced graphics**, a panel beside the
