@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.25
+
+Built for awsm-renderer 0.57.0. No changes to the kit itself. New in the
+renderer: the forward path smooths small and distant highlights and draws detail
+maps, as the visibility path does. An app that draws forward, or has Advanced
+graphics, will see slightly softer highlights there, and a smaller difference
+between the two ways of drawing.
+
 ## 0.1.24
 
 Built for awsm-renderer 0.56.0. Advanced graphics, from using it in a dozen
