@@ -18,7 +18,7 @@ scene = ["renderer", "dep:awsm-renderer-scene", "dep:awsm-renderer-scene-loader"
 # resize observer.
 web = ["dep:awsm-renderer-kit-web", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
 # The web-sys settings panel (`SettingsPanel`): no framework.
-ui = ["web"]
+ui = ["web", "dep:wasm-bindgen-futures"]
 
 [dependencies]
 serde.workspace = true
@@ -36,9 +36,11 @@ workspace = true
 optional = true
 features = [
     "AddEventListenerOptions",
+    "Clipboard",
     "console",
     "CssStyleDeclaration",
     "CssStyleSheet",
+    "DomTokenList",
     "Document",
     "DomRect",
     "DomRectReadOnly",
@@ -51,7 +53,9 @@ features = [
     "GpuAdapter",
     "GpuAdapterInfo",
     "GpuSupportedLimits",
+    "History",
     "HtmlCanvasElement",
+    "HtmlCollection",
     "HtmlElement",
     "HtmlHeadElement",
     "HtmlButtonElement",
@@ -60,6 +64,7 @@ features = [
     "HtmlOptionElement",
     "HtmlOptionsCollection",
     "HtmlSelectElement",
+    "HtmlTextAreaElement",
     "KeyboardEvent",
     "Location",
     "MediaQueryList",
@@ -76,8 +81,11 @@ features = [
     "Touch",
     "TouchEvent",
     "TouchList",
+    "Url",
+    "UrlSearchParams",
     "Window",
     "WorkerGlobalScope",
+    "WorkerLocation",
     "WorkerNavigator",
 ]
 

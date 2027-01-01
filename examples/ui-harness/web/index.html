@@ -7,9 +7,23 @@
          copies simple-multithreaded-c's when it is next to the kit). -->
     <link rel="stylesheet" href="style.css" />
     <script type="module">
-      import init, { banner, compile, ready, tune } from './harness.js';
+      import init, { banner, compile, graphics, graphics_ready, ready, tune } from './harness.js';
+      // A worker for Advanced graphics: each switch costs as much as it says here.
+      const COSTS = { bloom: 0.8, haze: 0, beams: 1.5, shadows: 2 };
+      let on = { bloom: false, haze: true, beams: false, shadows: true };
+      const scene = on;
+      let wide = 1000;
+      window.harnessRenderer = (message) => {
+        if (message.type === 'resize') wide = message.width;
+        if (message.type === 'graphics') on = { ...scene, ...message.values };
+        const gpuMs = 1 + Object.keys(COSTS).reduce((sum, name) => sum + (on[name] ? COSTS[name] : 0), 0) + Math.random() * 0.02 + wide / 1e6;
+        if (message.type === 'graphics') setTimeout(() => graphics({ type: 'graphics-done', id: message.id, error: null }), 2);
+        if (message.type === 'measure') setTimeout(() => graphics({ type: 'measured', id: message.id, gpuMs, frameMs: 16.7, cpuMs: 0.4 }), 5);
+      };
       await init();
-      window.harness = { banner, compile, ready, tune };
+      graphics({ type: 'graphics-options', values: scene });
+      graphics_ready();
+      window.harness = { banner, compile, graphics, ready, tune };
     </script>
   </head>
   <body>

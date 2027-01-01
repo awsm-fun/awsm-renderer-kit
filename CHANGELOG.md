@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.23
+
+Built for awsm-renderer 0.56.0. New: **Advanced graphics**, a panel beside the
+picture that says how the renderer draws (forward or by the visibility buffer),
+has a switch per effect, and measures what each costs on the GPU at hand. It
+began in two games. Nothing changes for an app that does
+not add it. See "Advanced graphics" in the README.
+
+- Worker (`renderer`): `Drawing`, `SceneGraphics`, `Measuring`,
+  `GraphicsToWorker` / `GraphicsToPage`.
+- Page: `GraphicsPanel` (`ui`) and `js/graphics.js`.
+- `?reset` also clears the panel's keys: `graphics`, `forward`, `prepass`.
+- `js/settings.js`: `settings.modes()`.
+
 ## 0.1.22
 
 Built for awsm-renderer 0.56.0. No changes to the kit itself. New in the

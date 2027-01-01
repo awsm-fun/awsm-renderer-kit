@@ -17,6 +17,8 @@ use crate::{migrate_legacy_aa, AaMode, ResolutionPolicy, SettingsConfig};
 /// | `<prefix>res_scale` | the resolution scale, two decimals (`"0.80"`) |
 /// | `<prefix>res_pixels` | the canvas's native pixels when it was chosen (it holds while the canvas is not much bigger) |
 /// | `<prefix>aa` | the mode id (`"taa"`) |
+/// | `<prefix>graphics` | Advanced graphics: the switches changed from the scene's, as JSON (0.1.23) |
+/// | `<prefix>forward`, `<prefix>prepass` | how the renderer draws (`"1"` / `"0"`, 0.1.23) |
 /// | `<prefix>stats` | the stats panel shown (`"1"` / `"0"`) |
 /// | `<prefix>stats_open_<group>` | a stats group expanded |
 /// | `<prefix>tune_play`, `<prefix>tune_play:<scene>` | the auto-tuner: play's GPU cost over a menu's, `"1.300,<epoch ms>"` (0.1.9) |
@@ -167,6 +169,7 @@ impl SettingsStore {
 
     /// The keys `?reset` clears that are present now: the kit's own
     /// (`res_scale`, `res_pixels`, `aa`, `stats`, every `stats_open_*`,
+    /// `graphics`, `forward`, `prepass`,
     /// 0.1.6's `ss` / `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*` /
     /// `tune_start*`),
     /// the legacy pair and the app's registered keys. Nothing else under the
@@ -179,6 +182,9 @@ impl SettingsStore {
             self.key("ss_amount"),
             self.key("aa"),
             self.key("stats"),
+            self.key("graphics"),
+            self.key("forward"),
+            self.key("prepass"),
         ];
         let open = self.key("stats_open_");
         let play = self.key("tune_play");

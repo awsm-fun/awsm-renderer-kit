@@ -5,16 +5,16 @@ app used to copy by hand, in one place:
 
 | Piece | What it is |
 |---|---|
-| `awsm-renderer-settings` (crate) | Anti-aliasing modes (Off, SMAA, MSAA 4×, TAA, TAA Quality / Balanced / Performance), defaults per device class and display density, the resolution policy (above native on a ~1x display), the resolution auto-tuner, storage and URL flags, applying a mode to the renderer behind a "compiling pipelines" overlay, the GPU probe, the settings messages, and a web-sys Settings panel |
+| `awsm-renderer-settings` (crate) | Anti-aliasing modes (Off, SMAA, MSAA 4×, TAA, TAA Quality / Balanced / Performance), defaults per device class and display density, the resolution policy (above native on a ~1x display), the resolution auto-tuner, storage and URL flags, applying a mode to the renderer behind a "compiling pipelines" overlay, the GPU probe, the settings messages, a web-sys Settings panel, and Advanced graphics: forward rendering, a switch per effect, and what each costs |
 | `awsm-renderer-stats` (crate) | The stats panel's numbers: a worker-side collector (frame windows, warm-up, EMA, refresh rate, missed frames, frame budget, renderer CPU scopes and GPU passes), a serde `FrameReport` with app sections, and a web-sys panel that shows it |
 | `awsm-renderer-kit-web` (crate, internal) | localStorage, URL flags, `postMessage` and DOM helpers both crates share |
-| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `tune.js`, `tune-banner.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
+| `js/` | The page-side twins for apps whose page is plain JS (the C family): `settings.js`, `tune.js`, `tune-banner.js`, `graphics.js`, `stats.js`, `fullscreen.js`, `kit-web.js`. Synced into a project by `scripts/sync-js.sh` |
 
 Built for awsm-renderer **0.56.0**. MIT OR Apache-2.0.
 
 Contents: [The shape](#the-shape) · [API](#api) · [Protocol](#protocol) ·
 [Depending on it](#depending-on-it) · [How to adopt](#how-to-adopt) ·
-[An auto-tuner](#an-auto-tuner) · [GPU power states](#gpu-power-states) · [Above native](#above-native) ·
+[An auto-tuner](#an-auto-tuner) · [Advanced graphics](#advanced-graphics) · [GPU power states](#gpu-power-states) · [Above native](#above-native) ·
 [TAA and the resolution setting](#taa-and-the-resolution-setting) ·
 [Decisions](#decisions) · [Working on the kit](#working-on-the-kit)
 
@@ -806,6 +806,80 @@ new pixel ratio, never stored), `clearAutoScale`, and `taa-scale`.
 - A CPU-bound device whose GPU reads under 75% is never lowered for (missed
   frames lower only with the GPU busy), so its last resort never fires
   either; without GPU timing the frame rate alone lowers, and it fires.
+
+## Advanced graphics
+
+A panel beside the picture (0.1.23). It has forward rendering and its depth
+prepass, a switch for each effect, and a button that flips every switch a few
+times and reports what each costs.
+
+- **The scene decides what is on.** After each load the worker sends the
+  switches there are, as the scene has them. The page stores and sends only
+  what somebody changed, so a new scene brings its own picture.
+- **How things are drawn is fixed once the renderer runs.** The page decides
+  before it starts the worker, and the switch loads the page again. `?forward`,
+  `?visibility` and `?prepass` are for one visit.
+- **Forward** has no TAA, no screen-space reflections, no contact shadows and
+  no screen-space shadow mask. Those switches are not offered there, and
+  `Drawing::settings` swaps TAA for MSAA 4×.
+- **A cost** is the median of three rounds, each with and without. What is
+  smaller than the spread between rounds is reported as noise.
+
+The worker:
+
+```rust
+let drawing = Drawing::of_worker();          // worker.js?forward&prepass. Elsewhere: Drawing::from_query(…)
+drawing.settings(settings_config())          // wherever the app's SettingsConfig is used
+builder.with_features(drawing.features(RendererFeatures::default()))
+
+// after every scene load, before the app changes anything
+let graphics = SceneGraphics::new(&renderer, &loaded.lights);
+post_to_page(&GraphicsToPage::GraphicsOptions { values: graphics.options() });
+
+// messages: GraphicsToWorker::from_js(&message). Keep the latest `Graphics`, and once the scene is on
+// screen apply it instead of drawing a frame, as with `anti-alias`:
+let error = graphics.apply(&mut renderer, &values).await.err();
+post_to_page(&GraphicsToPage::GraphicsDone { id, error });
+// `Measure`: measuring = Some(Measuring::new(id, settle, samples)), and after each frame:
+if let Some(measured) = measuring.frame(frame_ms, cpu_ms) {
+    post_to_page(&GraphicsToPage::Measured(measured));
+    // and drop `measuring`
+}
+```
+
+A preallocation measured for the visibility buffer doesn't fit the forward
+path, which keeps its geometry another way: leave it at the default there.
+
+A JS page:
+
+```js
+const how = drawing({ prefix, query: new URLSearchParams(location.search), forwardByDefault: true });
+const worker = new Worker(`renderer/worker.js${drawingQuery(how)}`, { type: 'module' });
+const graphics = createGraphics({ title, container, prefix, drawing: how, settings: () => settings, post: (m) => worker.postMessage(m) });
+```
+
+A Rust page: `Drawing::of_page(&store, true)` and
+`GraphicsPanel::new(container, store, title, drawing, GraphicsHooks { post, freeze })`,
+and `drawing.query()` in what starts the worker.
+
+Then, on both (Rust: `handle_js`, `settings_row`, `is_measuring`):
+
+- `graphics.started(…)` once `init` is posted. From then on, the Settings, the
+  auto-tuner and the stats panel send to the worker through `graphics.post()`:
+  the panel keeps track of what is drawn, and keeps them quiet while it
+  measures.
+- The worker's messages go to `graphics.message(msg)`; a stats report also to
+  `graphics.stats(msg)`, and to the auto-tuner only when not
+  `graphics.isMeasuring()`.
+- `graphics.ready()` and `graphics.loading()` beside the Settings' own.
+- `graphics.settingsRow()` in the Settings' extra rows, and `graphics.rows()`
+  in the stats panel's `gpu` group.
+- A game that pauses for its Settings pauses while `graphics.isOpen()`, too.
+
+An app's own switches (JS: `extraSwitches`): the worker adds them to
+`graphics.options()` before it posts them, and reads them from the same
+`graphics` message. The panel's look is `GRAPHICS_CSS`; any rule of the app's
+wins over it.
 
 ## GPU power states
 

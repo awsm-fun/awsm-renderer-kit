@@ -6,10 +6,13 @@
 //!   [`ResolutionState`]), the legacy-key migration, and the protocol
 //!   between the page and the render worker ([`SettingsToPage`],
 //!   [`SettingsToWorker`]), and the resolution auto-tuner's policy
-//!   ([`TunePolicy`]: which lever to move, how far, when).
+//!   ([`TunePolicy`]: which lever to move, how far, when), and Advanced
+//!   graphics' words, messages and report ([`Drawing`], [`SWITCHES`],
+//!   [`GraphicsReport`]).
 //! - **`renderer`** (worker side): [`AaMode::to_anti_aliasing`],
 //!   [`apply_anti_aliasing`] (the "compiling pipelines" flow),
-//!   [`apply_taa_scale`] (the auto-tuner's TAA lever) and [`probe_gpu`].
+//!   [`apply_taa_scale`] (the auto-tuner's TAA lever), [`probe_gpu`], and
+//!   for Advanced graphics [`SceneGraphics`] and [`Measuring`].
 //! - **`scene`**: [`scene_anti_aliasing`], so a scene load keeps the app's
 //!   mode.
 //! - **`web`** (page side): [`SettingsStore`] (localStorage, `?reset`,
@@ -18,16 +21,23 @@
 //! - **`ui`**: [`SettingsPanel`], the web-sys settings modal, compile
 //!   overlay and reduced-quality notice, and the auto-tuner on it
 //!   ([`SettingsPanel::auto_tune`]), with its default banner
-//!   ([`TuneBannerUi`]). The JS twin for pages without Rust is
-//!   `js/settings.js` (and `js/tune.js`, `js/tune-banner.js`) in the kit
-//!   repo.
+//!   ([`TuneBannerUi`]), and [`GraphicsPanel`], the Advanced graphics
+//!   panel. The JS twin for pages without Rust is `js/settings.js` (and
+//!   `js/tune.js`, `js/tune-banner.js`, `js/graphics.js`) in the kit repo.
 
 mod aa;
 mod banner;
 mod config;
+mod graphics;
 mod protocol;
 mod resolution;
 mod tune;
+
+#[cfg(feature = "renderer")]
+mod graphics_worker;
+
+#[cfg(feature = "ui")]
+mod graphics_ui;
 
 #[cfg(feature = "renderer")]
 mod worker;
@@ -47,6 +57,11 @@ pub use aa::{
 };
 pub use banner::{TuneBannerUi, TUNE_BANNER_CSS};
 pub use config::{show_quality_notice, AaSource, SettingsConfig};
+pub use graphics::{
+    Cost, Drawing, GraphicsReport, GraphicsToPage, GraphicsToWorker, Measured, SwitchCost,
+    SwitchInfo, Switches, DRAWING_SWITCHES, GRAPHICS_CSS, MEASURE_ROUNDS, MEASURE_SAMPLES,
+    MEASURE_SETTLE, MEASURE_TAA_SCALES, SWITCHES,
+};
 pub use protocol::{
     GpuInfo, InitSettings, SettingsOptions, SettingsToPage, SettingsToWorker, KIT_VERSION,
 };
@@ -55,6 +70,9 @@ pub use tune::{
     frame_budget, frame_interval, Advice, AdviceKind, Struggle, TuneContext, TuneOutcome,
     TunePolicy, TuneSummary, TuneView,
 };
+
+#[cfg(feature = "renderer")]
+pub use graphics_worker::{Measuring, SceneGraphics};
 
 #[cfg(feature = "renderer")]
 pub use worker::{
@@ -71,6 +89,9 @@ pub use store::{observe_canvas, CanvasSize, SettingsStore};
 /// The page's Fullscreen button and F key ([`fullscreen::install`]).
 #[cfg(feature = "web")]
 pub use awsm_renderer_kit_web::fullscreen;
+
+#[cfg(feature = "ui")]
+pub use graphics_ui::{GraphicsHooks, GraphicsPanel};
 
 #[cfg(feature = "ui")]
 pub use ui::{

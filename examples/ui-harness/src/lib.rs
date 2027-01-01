@@ -5,8 +5,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use awsm_renderer_settings::{
-    AaMode, Advice, AdviceKind, AutoTuneHooks, GpuInfo, SettingsConfig, SettingsHooks,
-    SettingsOptions, SettingsPanel, SettingsStore, SettingsToPage, SettingsUi, TuneSummary,
+    AaMode, Advice, AdviceKind, AutoTuneHooks, Drawing, GpuInfo, GraphicsHooks, GraphicsPanel,
+    SettingsConfig, SettingsHooks, SettingsOptions, SettingsPanel, SettingsStore, SettingsToPage,
+    SettingsToWorker, SettingsUi, TuneSummary,
 };
 use awsm_renderer_stats::{
     FrameInput, SectionSpec, StatRow, StatsCollector, StatsConfig, StatsHooks, StatsPanel,
@@ -31,6 +32,7 @@ fn record(kind: &str, detail: JsValue) {
 
 thread_local! {
     static SETTINGS: RefCell<Option<SettingsPanel>> = const { RefCell::new(None) };
+    static GRAPHICS: RefCell<Option<GraphicsPanel>> = const { RefCell::new(None) };
 }
 
 #[wasm_bindgen(start)]
@@ -44,7 +46,26 @@ pub fn start() {
     if store.reset_if_asked() {
         record("log", "?reset".into());
     }
-    let options = SettingsOptions::new(&SettingsConfig::default(), Some(GpuInfo::default()));
+    let drawing = Drawing::of_page(&store, false);
+    let config = drawing.settings(SettingsConfig::default());
+    let options = SettingsOptions::new(&config, Some(GpuInfo::default()));
+    // The worker's part is `window.harnessRenderer(message)`, in index.html.
+    let graphics = GraphicsPanel::new(
+        &ui,
+        store.clone(),
+        "Harness",
+        drawing,
+        GraphicsHooks {
+            post: Box::new(|message| {
+                record("to-worker", message.clone());
+                let window = web_sys::window().unwrap();
+                let worker = js_sys::Reflect::get(&window, &"harnessRenderer".into()).unwrap();
+                let worker: js_sys::Function = worker.unchecked_into();
+                let _ = worker.call1(&JsValue::NULL, message);
+            }),
+            freeze: Some(Box::new(|on| record("freeze", on.into()))),
+        },
+    );
     let settings = SettingsPanel::new(
         &ui,
         &canvas,
@@ -58,13 +79,21 @@ pub fn start() {
     let row = document.create_element("div").unwrap();
     row.set_class_name("settings-row harness-extra");
     row.set_text_content(Some("an app row"));
+    graphics.started(&settings);
+    let (to_resize, to_mode) = (graphics.clone(), graphics.clone());
     settings.start(
         &canvas,
         SettingsHooks {
-            on_resize: Box::new(|w, h| record("resize", format!("{w}x{h}").into())),
-            on_anti_alias: Box::new(|mode| record("anti-alias", mode.id().into())),
+            on_resize: Box::new(move |width, height| {
+                record("resize", format!("{width}x{height}").into());
+                to_resize.post(&SettingsToWorker::Resize { width, height });
+            }),
+            on_anti_alias: Box::new(move |mode| {
+                record("anti-alias", mode.id().into());
+                to_mode.post(&SettingsToWorker::AntiAlias { mode });
+            }),
             open_button: Some(by_id("settings-btn")),
-            extra_rows: vec![row],
+            extra_rows: vec![graphics.settings_row(), row],
         },
     );
     // The auto-tuner with no hooks of the app's: its banner speaks (0.1.9).
@@ -76,6 +105,7 @@ pub fn start() {
     });
     settings.tune_ready();
     SETTINGS.with_borrow_mut(|s| *s = Some(settings));
+    GRAPHICS.with_borrow_mut(|g| *g = Some(graphics));
 
     // The stats: a collector here, fed fake 60 Hz frames.
     let collector = Rc::new(RefCell::new(StatsCollector::new(StatsConfig {
@@ -154,6 +184,18 @@ pub fn start() {
             .unwrap()
             .request_animation_frame(callback.as_ref().unchecked_ref());
     }
+}
+
+/// A message of the worker's for Advanced graphics, from index.html.
+#[wasm_bindgen]
+pub fn graphics(message: &JsValue) -> bool {
+    GRAPHICS.with_borrow(|g| g.as_ref().unwrap().handle_js(message))
+}
+
+/// The scene is on screen, for Advanced graphics.
+#[wasm_bindgen]
+pub fn graphics_ready() {
+    GRAPHICS.with_borrow(|g| g.as_ref().unwrap().ready());
 }
 
 /// What a worker would send around a mode change; the test drives it.

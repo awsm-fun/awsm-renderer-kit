@@ -59,7 +59,8 @@ export const SETTINGS_TYPES = [
 // ── ?reset ─────────────────────────────────────────────────────────────────
 
 // The keys `?reset` clears that are present now: the kit's own (`res_scale`,
-// `res_pixels`, `aa`, `stats`, every `stats_open_*`, 0.1.6's `ss` /
+// `res_pixels`, `aa`, `stats`, every `stats_open_*`, 0.1.23's `graphics` /
+// `forward` / `prepass`, 0.1.6's `ss` /
 // `ss_amount`, and 0.1.9's `tune_play` / `tune_play:*` / `tune_start*`), the
 // legacy pair, and the app's
 // `extraKeys` (full keys). Nothing else under the prefix: a game's best
@@ -72,6 +73,9 @@ export function resetKeys({ prefix, extraKeys = [], legacyAaKeys = null }) {
     `${prefix}ss_amount`,
     `${prefix}aa`,
     `${prefix}stats`,
+    `${prefix}graphics`,
+    `${prefix}forward`,
+    `${prefix}prepass`,
   ];
   const open = `${prefix}stats_open_`;
   const play = `${prefix}tune_play`;
@@ -617,6 +621,11 @@ export class Settings {
   // The chosen mode's id ('taa', 'msaa', …).
   aa() {
     return this.#aa;
+  }
+
+  // The modes there are: { id, label, description, taaScale }.
+  modes() {
+    return this.#options.modes;
   }
 
   // The resolution scale in effect.
